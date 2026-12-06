@@ -478,7 +478,7 @@
 
   /** Swatch-sheet PNG: flat colour squares (safe for an eyedropper) with % labels. */
   TC.renderSwatchSheet = function (pal, sw, maxW) {
-    const L = TC.layoutPalette(pal, sw, 4, maxW);
+    const L = TC.layoutPalette(pal, sw, 0, maxW);
     const footer = 30;
     const cv = document.createElement('canvas');
     cv.width = Math.ceil(L.w); cv.height = Math.ceil(L.h + footer);
