@@ -385,7 +385,7 @@
       switchTab('convert');
       fitView();
     };
-    im.onerror = () => { URL.revokeObjectURL(url); alert('無法讀取這個圖片檔'); };
+    im.onerror = () => { URL.revokeObjectURL(url); TC.notify('無法讀取這個圖片檔'); };
     im.src = url;
   }
 
@@ -440,7 +440,7 @@
     if (!pal) return;
     const { W, H } = outPx();
     if (W > 32767 || H > 32767 || W * H > 250e6) {
-      alert(`輸出 ${W}×${H} px 超過瀏覽器畫布上限（單邊 32767、總計約 2.5 億像素），請降低解析度或尺寸。`);
+      TC.notify(`輸出 ${W}×${H} px 超過瀏覽器畫布上限（單邊 32767、總計約 2.5 億像素），請降低解析度或尺寸。`);
       return;
     }
     const btn = $('#exportPNG');
@@ -480,7 +480,7 @@
       TC.download(out, `${base}_${S.lpi}lpi_${S.dpi}dpi.png`);
       setP(100, `完成 ${W}×${H} px`);
     } catch (e) {
-      alert('輸出失敗：' + e.message);
+      TC.notify('輸出失敗：' + e.message);
       setP(0, '失敗');
     } finally {
       btn.disabled = false;
@@ -642,7 +642,7 @@
       S.N = Math.min(50, Math.max(1, S.N | 0));
       paletteChanged();
       updateInfo();
-    } catch (err) { alert('載入失敗：' + err.message); }
+    } catch (err) { TC.notify('載入失敗：' + err.message); }
   });
 
   // image import

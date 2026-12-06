@@ -355,7 +355,69 @@
   };
 
   /* ------------------------------------------------------------- exporters */
-  TC.download = function (blob, name) {
+  /* Toast message (alert() is blocked inside sandboxed viewers). */
+  TC.notify = function (msg, ms) {
+    let el = document.getElementById('toast');
+    if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), ms || 5000);
+  };
+
+  /* Minimal store-only ZIP, used where the host only accepts common file types. */
+  TC.makeZip = async function (files) {
+    const enc = new TextEncoder();
+    const parts = [], central = [];
+    let offset = 0;
+    for (const f of files) {
+      const data = new Uint8Array(await f.blob.arrayBuffer());
+      const name = enc.encode(f.name);
+      const crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);
+      h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true);
+      h.setUint16(26, name.length, true);
+      parts.push(h.buffer, name, data);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+      c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint16(28, name.length, true); c.setUint32(42, offset, true);
+      central.push(c.buffer, name);
+      offset += 30 + name.length + data.length;
+    }
+    const cSize = central.reduce((a, b) => a + b.byteLength, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+    e.setUint32(12, cSize, true); e.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [e.buffer]), { type: 'application/zip' });
+  };
+
+  let hostDownloads; // undefined = not checked, null = none
+  async function getHostDownloads() {
+    if (hostDownloads !== undefined) return hostDownloads;
+    hostDownloads = null;
+    try { if (window.claude && window.claude.use) hostDownloads = await window.claude.use('downloads'); } catch (e) { hostDownloads = null; }
+    return hostDownloads;
+  }
+  // Start the lookup early so a click can save right away.
+  if (window.claude && window.claude.use) getHostDownloads();
+
+  /** Save a file: through the hosting viewer when embedded (zipping uncommon types), else a normal download. */
+  TC.download = async function (blob, name) {
+    const host = await getHostDownloads();
+    if (host) {
+      const save = (data, filename) => host.save({ filename, data });
+      try {
+        await save(blob, name);
+      } catch (err) {
+        if (err && err.code === 'rejected_extension') {
+          try { await save(await TC.makeZip([{ name, blob }]), name.replace(/\.[^.]+$/, '') + '.zip'); TC.notify('此環境不能直接存 ' + name.split('.').pop() + ' 檔，已包成 zip'); }
+          catch (e2) { if (!e2 || e2.code !== 'declined') TC.notify('存檔失敗：' + ((e2 && e2.message) || e2)); }
+        } else if (!err || err.code !== 'declined') TC.notify('存檔失敗：' + ((err && err.message) || err));
+      }
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = name;
