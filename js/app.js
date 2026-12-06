@@ -6,7 +6,7 @@
   const STORE = 'screentoner.v2';
 
   const DEF = {
-    k: 2, inks: ['#222222', '#e0457b', '#2a8fd6'], paper: '#ffffff', N: 10,
+    k: 2, inks: ['#222222', '#e0457b', '#2a8fd6'], paper: '#ffffff', N: 10, gain: 2.5,
     swatchMode: 'flat', cSlice: 0, showAllC: false,
     dpi: 600, lpi: 60, angle: 45, applyMode: 'cell',
     srcDpi: 350, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm',
@@ -48,7 +48,7 @@
     return TC.makeRenderer(Object.assign({
       pal, dpi: S.dpi, lpi: S.lpi, angle: S.angle, cellMode: S.applyMode === 'cell',
       src: indexed ? { w: indexed.w, h: indexed.h, idx: indexed.idx } : null,
-      scale: srcScale(), offX: mmToPx(S.offXmm), offY: mmToPx(S.offYmm),
+      scale: srcScale(), offX: mmToPx(S.offXmm), offY: mmToPx(S.offYmm), printSim: S.viewMode === 'press',
     }, extra || {}));
   }
 
@@ -170,7 +170,7 @@
 
   /* ------------------------------------------------------- palette */
   function rebuildPalette() {
-    pal = TC.buildPalette({ inks: S.inks.slice(0, S.k), paper: S.paper, N: S.N });
+    pal = TC.buildPalette({ inks: S.inks.slice(0, S.k), paper: S.paper, N: S.N, gain: S.gain });
     S.cSlice = clamp(S.cSlice, 0, S.N);
     if (selected >= pal.entries.length) selected = -1;
     hovered = -1;
@@ -313,7 +313,7 @@
       return;
     }
     const e = pal.entries[i];
-    const R = makeRenderer({ constEntry: i });
+    const R = makeRenderer({ constEntry: i, printSim: false });
     const size = clamp(Math.ceil(R.cellPx * 4), 8, 256);
     cv.width = size; cv.height = size;
     const id = ctx.createImageData(size, size);
@@ -327,7 +327,7 @@
     }
     ctx.putImageData(id, 0, 0);
     const tot = size * size;
-    $('#dName').textContent = `總覆蓋 ${round(e.total * 100, 1)}%` + (i === selected ? '　已鎖定' : '');
+    $('#dName').textContent = `檔案 ${round(e.total * 100, 1)}% → 印出約 ${round(e.printTotal * 100, 1)}%` + (i === selected ? '　已鎖定' : '');
     const box = $('#dInks');
     box.innerHTML = '';
     e.steps.forEach((s, j) => {
@@ -644,7 +644,7 @@
     btn.disabled = true; prog.hidden = false;
     const setP = (p, t) => { prog.querySelector('.bar').style.setProperty('--p', p + '%'); prog.querySelector('span').textContent = t; };
     try {
-      const R = makeRenderer();
+      const R = makeRenderer({ printSim: false }); // the file always carries the nominal dots
       const c = document.createElement('canvas');
       c.width = W; c.height = H;
       const ctx = c.getContext('2d');
@@ -706,6 +706,9 @@
   numCtl({ host: $('#ctlN'), label: '每色分格', min: 1, max: 50, step: 1, digits: 0, unit: () => `格 · ${TC.pct(1, S.N)}%`,
     presets: [4, 5, 7, 10, 20].map((v) => ({ label: String(v), v })),
     get: () => S.N, set: (v, fin) => { if (v !== S.N || fin) { S.N = v; paletteChanged(fin); } } });
+  numCtl({ host: $('#ctlGain'), label: '網點擴大', min: 1, max: 4, step: 0.05, digits: 2, unit: 'γ',
+    presets: [{ label: '無', v: 1 }, { label: '平版', v: 1.4 }, { label: '孔版', v: 2.5 }],
+    get: () => S.gain, set: (v, fin) => { S.gain = v; paletteChanged(fin); } });
   numCtl({ host: $('#ctlSlice'), label: 'C 色濃度（切片）', min: 0, max: () => S.N, step: 1, unit: '%', digits: 1,
     toDisp: (v) => (v / S.N) * 100, fromDisp: (v) => Math.round((v / 100) * S.N),
     get: () => S.cSlice, set: (v) => { S.cSlice = v; save(); drawPalette(); } });
@@ -773,7 +776,7 @@
   $('#expACO').addEventListener('click', () => TC.download(TC.exportACO(pal), baseName() + '.aco'));
   $('#expASE').addEventListener('click', () => TC.download(TC.exportASE(pal), baseName() + '.ase'));
   $('#saveCfg').addEventListener('click', () => {
-    const cfg = { app: 'screentoner', version: 1, k: S.k, inks: S.inks, paper: S.paper, N: S.N, dpi: S.dpi, lpi: S.lpi, angle: S.angle, applyMode: S.applyMode, srcDpi: S.srcDpi };
+    const cfg = { app: 'screentoner', version: 1, k: S.k, inks: S.inks, paper: S.paper, N: S.N, gain: S.gain, dpi: S.dpi, lpi: S.lpi, angle: S.angle, applyMode: S.applyMode, srcDpi: S.srcDpi };
     TC.download(new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' }), baseName() + '.json');
   });
   $('#loadCfg').addEventListener('click', () => $('#cfgFile').click());
@@ -784,7 +787,7 @@
     try {
       const cfg = JSON.parse(await f.text());
       if (cfg.app !== 'screentoner') throw new Error('不是 Screentoner 設定檔');
-      for (const key of ['k', 'paper', 'N', 'dpi', 'lpi', 'angle', 'applyMode', 'srcDpi']) if (cfg[key] !== undefined) S[key] = cfg[key];
+      for (const key of ['k', 'paper', 'N', 'gain', 'dpi', 'lpi', 'angle', 'applyMode', 'srcDpi']) if (cfg[key] !== undefined) S[key] = cfg[key];
       if (Array.isArray(cfg.inks)) cfg.inks.forEach((c, i) => { if (i < 3 && isHex(c)) S.inks[i] = normHex(c); });
       S.k = clamp(S.k | 0, 1, 3); S.N = clamp(S.N | 0, 1, 50);
       selected = -1;

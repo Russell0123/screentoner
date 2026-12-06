@@ -56,21 +56,36 @@
    * one cell position can hold only one ink, so the inks share the cell area.
    * Entry 0 is always "no ink" (paper).
    */
-  TC.buildPalette = function ({ inks, paper, N }) {
+  /**
+   * Dot gain: ink spreads when pressed onto paper, so a nominal (file) coverage t prints as
+   * 1 - (1 - t)^gamma (gamma 1 = none; about 2.5 for risograph, fitted from printed charts).
+   * Inks never overlap here, so the spread is shared out in proportion to each ink's area.
+   */
+  TC.printFracs = function (fracs, gamma) {
+    const t = fracs.reduce((a, b) => a + b, 0);
+    if (!(gamma > 1) || t <= 0) return fracs.slice();
+    const tp = 1 - Math.pow(1 - Math.min(1, t), gamma);
+    return fracs.map((f) => (f * tp) / t);
+  };
+
+  TC.buildPalette = function ({ inks, paper, N, gain }) {
     const k = inks.length;
+    gain = gain > 1 ? gain : 1;
     const inkRgb = inks.map(hexToRgb);
     const paperRgb = hexToRgb(paper);
     const entries = [];
     const push = (steps) => {
       const fracs = steps.map((s) => s / N);
       const total = fracs.reduce((a, b) => a + b, 0);
+      const pf = TC.printFracs(fracs, gain);
+      const ptotal = pf.reduce((a, b) => a + b, 0);
       const rgb = [0, 1, 2].map((ch) => {
-        let l = LIN[paperRgb[ch]] * (1 - total);
-        for (let i = 0; i < k; i++) l += fracs[i] * LIN[inkRgb[i][ch]];
+        let l = LIN[paperRgb[ch]] * (1 - ptotal);
+        for (let i = 0; i < k; i++) l += pf[i] * LIN[inkRgb[i][ch]];
         return linToSrgb8(l);
       });
       const name = steps.map((s, i) => TC.INK_LETTERS[i] + TC.pct(s, N)).join(' ');
-      entries.push({ steps, fracs, total, rgb, hex: rgbToHex(rgb[0], rgb[1], rgb[2]), lab: rgbToLab(rgb[0], rgb[1], rgb[2]), name });
+      entries.push({ steps, fracs, total, printFracs: pf, printTotal: ptotal, rgb, hex: rgbToHex(rgb[0], rgb[1], rgb[2]), lab: rgbToLab(rgb[0], rgb[1], rgb[2]), name });
     };
     if (k === 1) {
       for (let a = 0; a <= N; a++) push([a]);
@@ -86,7 +101,7 @@
       const key = (e.rgb[0] << 16) | (e.rgb[1] << 8) | e.rgb[2];
       if (exact.has(key)) { dup++; e.dupOf = exact.get(key); } else exact.set(key, i);
     });
-    return { k, N, inks: inks.slice(), paper, inkRgb, paperRgb, entries, exact, dup };
+    return { k, N, gain, inks: inks.slice(), paper, inkRgb, paperRgb, entries, exact, dup };
   };
 
   /** Map an RGB colour to a palette entry index: exact match first, then nearest in Lab. */
@@ -223,7 +238,8 @@
     const inv = 1 / cellPx;
     const entries = pal.entries;
     const pats = new Array(entries.length);
-    const pat = (e) => pats[e] || (pats[e] = TC.getPattern(S, entries[e].fracs));
+    const usePrint = !!opts.printSim; // fatter dots: how the page looks once printed
+    const pat = (e) => pats[e] || (pats[e] = TC.getPattern(S, usePrint ? entries[e].printFracs : entries[e].fracs));
     const src = opts.src;
     const constEntry = opts.constEntry;
     const sw = src ? src.w : 0, sh = src ? src.h : 0, idx = src ? src.idx : null;
@@ -494,7 +510,7 @@
     ctx.font = '11px system-ui, sans-serif';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText(`Screentoner · ${pal.k} 色 · 每色 ${pal.N} 格 · 紙色 ${pal.paper} · 墨色 ${pal.inks.join(' ')} · 請只用方塊中央的純色`, 14, cv.height - footer / 2);
+    ctx.fillText(`Screentoner · ${pal.k} 色 · 每色 ${pal.N} 格 · 網點擴大 ${pal.gain} · 紙色 ${pal.paper} · 墨色 ${pal.inks.join(' ')} · 請只用方塊中央的純色`, 14, cv.height - footer / 2);
     return cv;
   };
 

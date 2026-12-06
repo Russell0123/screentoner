@@ -32,6 +32,8 @@
       <div class="sec-head"><h2>墨色</h2></div>
       <div id="inkList" class="inklist"></div>
       <div id="ctlN"></div>
+      <div id="ctlGain"></div>
+      <p class="note">網點擴大：油墨壓上紙會往外暈開，印出來比檔案深（孔版約 2.5，設 1 = 不模擬）。色表的顏色照印出來的樣子算，輸出檔案的網點不變。</p>
     </section>
 
     <section class="sec">
@@ -98,7 +100,7 @@
       </div>
 
       <div class="viewbar" id="viewbar">
-        <div class="seg sm" id="viewMode"><button data-v="dots">網點</button><button data-v="avg">色表色</button><button data-v="src">原圖</button></div>
+        <div class="seg sm" id="viewMode"><button data-v="dots" title="輸出檔案的網點">網點</button><button data-v="press" title="加上網點擴大，模擬印出來的樣子">印刷模擬</button><button data-v="avg">色表色</button><button data-v="src">原圖</button></div>
         <span class="vsep"></span>
         <div class="seg sm" id="dragMode">
           <button data-v="pan" title="拖曳平移（任何時候按住空白鍵也能平移）">平移</button>
