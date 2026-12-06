@@ -1,0 +1,98 @@
+:root {
+  --bg: #1e1f22;
+  --panel: #26282c;
+  --panel2: #2f3237;
+  --line: #3b3f45;
+  --text: #e6e6e6;
+  --sub: #9aa0a6;
+  --accent: #4f8cff;
+  --accent2: #3a6fd8;
+  --warn: #f0b44c;
+  --side: 312px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+
+.topbar { height: 46px; display: flex; align-items: center; gap: 24px; padding: 0 16px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+.topbar h1 { font-size: 15px; margin: 0; font-weight: 700; letter-spacing: .3px; }
+.topbar h1 small { font-weight: 400; color: var(--sub); margin-left: 6px; }
+.tabs { display: flex; gap: 4px; }
+.tab { background: none; border: 0; padding: 8px 14px; border-radius: 6px; color: var(--sub); cursor: pointer; }
+.tab:hover { background: var(--panel2); color: var(--text); }
+.tab.active { background: var(--panel2); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+
+main { display: flex; height: calc(100% - 46px); }
+#side { width: var(--side); flex: none; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 6px 14px 24px; }
+.group { border-bottom: 1px solid var(--line); padding: 10px 0 14px; }
+.group:last-child { border-bottom: 0; }
+.group h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--sub); margin: 4px 0 10px; }
+.row { display: flex; align-items: center; gap: 6px; margin: 7px 0; min-height: 28px; }
+.row > label:first-child { width: 72px; flex: none; color: var(--sub); }
+.row.ink.hidden { display: none; }
+.unit { color: var(--sub); }
+input[type=number], input[type=text], select { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; height: 28px; min-width: 0; }
+input[type=number]:focus, input[type=text]:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+input.hex { width: 84px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+input.mid { width: 72px; }
+input.short { width: 58px; }
+select { flex: 1; }
+select.mini { flex: none; width: 66px; }
+input[type=color] { width: 36px; height: 28px; padding: 2px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; }
+
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button:hover { border-color: #5a6068; }
+button.primary { background: var(--accent2); border-color: var(--accent); color: #fff; }
+button.primary:hover { background: var(--accent); }
+button.small { padding: 3px 8px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: default; }
+.btns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; background: var(--bg); padding: 4px 11px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--accent2); color: #fff; }
+
+.note { color: var(--sub); font-size: 12px; margin: 6px 0; white-space: pre-line; }
+.note .warn, .warn { color: var(--warn); }
+
+#progress { display: flex; align-items: center; gap: 8px; }
+#progress[hidden] { display: none; }
+#progress .bar { flex: 1; height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; position: relative; }
+#progress .bar::after { content: ""; position: absolute; inset: 0; width: var(--p, 0%); background: var(--accent); }
+
+#stage { flex: 1; position: relative; min-width: 0; }
+.view { position: absolute; inset: 0; display: none; flex-direction: column; }
+.view.active { display: flex; }
+.toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.toolbar .lbl { color: var(--sub); margin-left: 6px; }
+.toolbar .hint { color: var(--sub); font-size: 12px; margin-left: auto; }
+.zoomlbl { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
+.statusbar { height: 28px; flex: none; padding: 5px 12px; font-size: 12px; color: var(--sub); background: var(--panel); border-top: 1px solid var(--line);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+
+.scroll { flex: 1; overflow: auto; }
+#paletteCanvas { display: block; cursor: pointer; }
+#swatchDetail { position: absolute; right: 16px; bottom: 44px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px; display: flex; gap: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.45); max-width: calc(100% - 32px); }
+#swatchDetail[hidden] { display: none; }
+#swatchDetail canvas { width: 200px; height: 200px; image-rendering: pixelated; border-radius: 4px; background: #fff; flex: none; }
+#swatchDetail .txt { min-width: 170px; font-size: 12px; white-space: pre-line; }
+#swatchDetail .txt b { font-size: 14px; }
+#swatchDetail .chip { display: inline-block; width: 12px; height: 12px; border: 1px solid #888; vertical-align: -2px; margin-right: 4px; }
+#swatchDetail .close { position: absolute; top: 4px; right: 6px; border: 0; background: none; font-size: 18px; color: var(--sub); }
+
+.canvaswrap { flex: 1; position: relative; overflow: hidden; background: #17181a; }
+#previewCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#previewCanvas.moving { cursor: move; }
+#dropHint { position: absolute; inset: 24px; border: 2px dashed var(--line); border-radius: 14px; display: flex; align-items: center; justify-content: center;
+  color: var(--sub); font-size: 15px; pointer-events: none; }
+#dropHint.hidden { display: none; }
+body.dragover #dropHint { display: flex; border-color: var(--accent); color: var(--text); background: rgba(79,140,255,.08); }
+
+@media (max-width: 760px) {
+  main { flex-direction: column; }
+  #side { width: auto; height: 46%; border-right: 0; border-bottom: 1px solid var(--line); }
+}
