@@ -1,0 +1,166 @@
+/* Screentoner: turn an image into per-ink coverage planes.
+ *  block  - every colour snaps to the nearest palette swatch (drawn-with-palette art stays exact)
+ *  smooth - every colour gets its own ink amounts, solved against the mixing model (photos, painted art)
+ * Matching is done in Lab with adjustable lightness vs. hue/chroma weight. */
+(function () {
+  'use strict';
+  const TC = (window.TC = window.TC || {});
+
+  function adjuster(bright, contrast) {
+    if (!bright && !contrast) return null;
+    const c = contrast >= 0 ? 1 + contrast / 50 : 1 + contrast / 100; // -100..100 -> 0..3
+    const lut = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) lut[v] = Math.max(0, Math.min(255, Math.round((v - 128) * c + 128 + bright * 1.28)));
+    return lut;
+  }
+
+  /** weight t: 0 = hue first, 1 = lightness first */
+  function weights(t) { return { wL: 0.25 + 1.75 * t, wC: 1.75 - 1.5 * t }; }
+
+  TC.convertImage = function (pal, imageData, opt) {
+    opt = opt || {};
+    const { width: w, height: h, data } = imageData;
+    const k = pal.k, N = pal.N;
+    const lut = adjuster(opt.bright || 0, opt.contrast || 0);
+    const { wL, wC } = weights(opt.lightWeight === undefined ? 0.5 : opt.lightWeight);
+    const smooth = opt.mode === 'smooth';
+    const m = smooth ? Math.max(1, Math.ceil(64 / N)) : 1;
+    const Q = N * m;
+    const planes = [];
+    for (let i = 0; i < k; i++) planes.push(new Uint8Array(w * h));
+    const lab = [0, 0, 0], lin = [0, 0, 0];
+    const dist = (L1, L2) => wL * (L1[0] - L2[0]) ** 2 + wC * ((L1[1] - L2[1]) ** 2 + (L1[2] - L2[2]) ** 2);
+
+    // ---- nearest swatch
+    const es = pal.entries;
+    function nearest(r, g, b) {
+      const t = TC.rgbToLab(r, g, b);
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < es.length; i++) { const d = dist(es[i].lab, t); if (d < bd) { bd = d; best = i; } }
+      return best;
+    }
+
+    // ---- smooth solver: minimise Lab error of the mixing model over ink fractions
+    const over = pal.overprint;
+    const feasible = (f) => { let s = 0; for (let i = 0; i < k; i++) { if (f[i] < 0 || f[i] > 1) return false; s += f[i]; } return over || s <= 1 + 1e-9; };
+    function err(f, target) { pal.mixer.mixLin(f, lin); TC.labFromLin(lin[0], lin[1], lin[2], lab); return dist(lab, target); }
+    const seeds = [];
+    {
+      const L = 6;
+      const rec = (i, acc, used) => {
+        if (i === k) { seeds.push(acc.slice()); return; }
+        for (let s = 0; s <= L; s++) { if (!over && used + s > L) break; acc[i] = s / L; rec(i + 1, acc, used + s); }
+      };
+      rec(0, new Array(k).fill(0), 0);
+    }
+    function solve(target) {
+      let best = null, be = Infinity;
+      for (const s of seeds) { const e = err(s, target); if (e < be) { be = e; best = s; } }
+      const f = best.slice(), trial = new Array(k);
+      for (let step = 0.08; step > 0.002; step /= 2) {
+        for (let pass = 0; pass < 4; pass++) {
+          let improved = false;
+          for (let i = 0; i < k; i++) {
+            for (const d of [step, -step]) {
+              for (let j = -1; j < k; j++) { // j >= 0: move ink amount from j to i (walks along the 100% edge)
+                if (j === i) continue;
+                for (let q = 0; q < k; q++) trial[q] = f[q];
+                trial[i] += d;
+                if (j >= 0) trial[j] -= d;
+                if (!feasible(trial)) continue;
+                const e = err(trial, target);
+                if (e < be - 1e-9) { be = e; for (let q = 0; q < k; q++) f[q] = trial[q]; improved = true; }
+              }
+            }
+          }
+          if (!improved) break;
+        }
+      }
+      return f;
+    }
+    // lazily solved 33^3 lattice over RGB, trilinear interpolation between nodes
+    const G = 33, STEP = 255 / (G - 1);
+    const nodes = smooth ? new Map() : null;
+    function node(ri, gi, bi) {
+      const key = (ri * G + gi) * G + bi;
+      let f = nodes.get(key);
+      if (!f) {
+        const r = Math.round(ri * STEP), g = Math.round(gi * STEP), b = Math.round(bi * STEP);
+        f = solve(TC.rgbToLab(r, g, b));
+        nodes.set(key, f);
+      }
+      return f;
+    }
+    const acc = new Float64Array(3);
+    function smoothFracs(r, g, b) {
+      const fr = r / STEP, fg = g / STEP, fb = b / STEP;
+      const r0 = Math.min(G - 2, Math.floor(fr)), g0 = Math.min(G - 2, Math.floor(fg)), b0 = Math.min(G - 2, Math.floor(fb));
+      const tr = fr - r0, tg = fg - g0, tb = fb - b0;
+      acc.fill(0);
+      for (let c = 0; c < 8; c++) {
+        const dr = c & 1, dg = (c >> 1) & 1, db = (c >> 2) & 1;
+        const wgt = (dr ? tr : 1 - tr) * (dg ? tg : 1 - tg) * (db ? tb : 1 - tb);
+        if (!wgt) continue;
+        const f = node(r0 + dr, g0 + dg, b0 + db);
+        for (let i = 0; i < k; i++) acc[i] += wgt * f[i];
+      }
+      return acc;
+    }
+
+    // ---- per pixel
+    const cache = new Map();
+    let inexact = 0, opaque = 0;
+    for (let p = 0, n = w * h; p < n; p++) {
+      const o = p * 4;
+      if (data[o + 3] < 128) continue;
+      opaque++;
+      let r = data[o], g = data[o + 1], b = data[o + 2];
+      if (lut) { r = lut[r]; g = lut[g]; b = lut[b]; }
+      const key = (r << 16) | (g << 8) | b;
+      let res = cache.get(key);
+      if (res === undefined) {
+        const ex = pal.exact.get(key);
+        if (ex !== undefined) res = { q: es[ex].steps.map((s) => s * m), exact: true };
+        else if (smooth) {
+          const f = smoothFracs(r, g, b);
+          let q = [];
+          for (let i = 0; i < k; i++) q.push(Math.max(0, Math.min(Q, Math.round(f[i] * Q))));
+          if (!over) { let s = q.reduce((a, c) => a + c, 0); while (s > Q) { let mi = 0; for (let i = 1; i < k; i++) if (q[i] > q[mi]) mi = i; q[mi]--; s--; } }
+          res = { q, exact: false };
+        } else res = { q: es[nearest(r, g, b)].steps.slice(), exact: false };
+        if (cache.size < 300000) cache.set(key, res);
+      }
+      for (let i = 0; i < k; i++) planes[i][p] = res.q[i];
+      if (!res.exact) inexact++;
+    }
+    return { w, h, Q, planes, inexact, opaque, uniqueColors: cache.size };
+  };
+
+  /** Line art: alpha (or darkness, for opaque images) above the threshold becomes a solid line. */
+  TC.lineMask = function (imageData, threshold) {
+    const { width: w, height: h, data } = imageData;
+    const bits = new Uint8Array(w * h);
+    let opaque = true;
+    for (let p = 3; p < data.length; p += 4) if (data[p] < 250) { opaque = false; break; }
+    const t = Math.round((threshold / 100) * 255);
+    let count = 0;
+    for (let p = 0, n = w * h; p < n; p++) {
+      const o = p * 4;
+      const v = opaque ? 255 - (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) : data[o + 3] * (1 - (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) / 510);
+      if (v >= t) { bits[p] = 1; count++; }
+    }
+    return { w, h, bits, count };
+  };
+
+  /** A plate image (dark = ink) to bits. */
+  TC.plateBits = function (imageData) {
+    const { width: w, height: h, data } = imageData;
+    const bits = new Uint8Array(w * h);
+    for (let p = 0, n = w * h; p < n; p++) {
+      const o = p * 4, a = data[o + 3] / 255;
+      const lum = (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) * a + 255 * (1 - a);
+      bits[p] = lum < 128 ? 1 : 0;
+    }
+    return { w, h, bits };
+  };
+})();
