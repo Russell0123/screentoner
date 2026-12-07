@@ -136,6 +136,51 @@
     return { w, h, Q, planes, inexact, opaque, uniqueColors: cache.size };
   };
 
+  /* ---- blur: Gaussian (three box passes) over the ink planes, so dot sizes fade across edges */
+  function boxSizes(sigma) {
+    const n = 3, wIdeal = Math.sqrt((12 * sigma * sigma) / n + 1);
+    let wl = Math.floor(wIdeal);
+    if (wl % 2 === 0) wl--;
+    const m = Math.round((12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4));
+    return [0, 1, 2].map((i) => ((i < m ? wl : wl + 2) - 1) / 2);
+  }
+  // one box pass along rows (stride 1) or columns (stride w), edges clamped
+  function boxPass(src, dst, w, h, r, vertical) {
+    const len = vertical ? h : w, lines = vertical ? w : h, step = vertical ? w : 1, inv = 1 / (2 * r + 1);
+    for (let l = 0; l < lines; l++) {
+      const o = vertical ? l : l * w, last = o + (len - 1) * step;
+      let acc = src[o] * (r + 1);
+      for (let j = 1; j <= r; j++) acc += src[o + Math.min(j, len - 1) * step];
+      for (let j = 0; j < len; j++) {
+        dst[o + j * step] = acc * inv;
+        const add = j + r + 1, sub = j - r;
+        acc += (add < len ? src[o + add * step] : src[last]) - (sub > 0 ? src[o + sub * step] : src[o]);
+      }
+    }
+  }
+  /** Blur converted planes by sigma source pixels; returns new planes with finer levels. */
+  TC.blurPlanes = function (src, sigma, overprint) {
+    const { w, h, Q } = src;
+    const m = Q >= 64 ? 1 : Math.ceil(64 / Q), Q2 = Q * m;
+    const radii = boxSizes(sigma);
+    const a = new Float32Array(w * h), b = new Float32Array(w * h);
+    const planes = src.planes.map((pl) => {
+      for (let i = 0; i < a.length; i++) a[i] = pl[i];
+      for (const r of radii) { if (r < 1) continue; boxPass(a, b, w, h, r, false); boxPass(b, a, w, h, r, true); }
+      const out = new Uint8Array(w * h);
+      for (let i = 0; i < a.length; i++) out[i] = Math.max(0, Math.min(Q2, Math.round(a[i] * m)));
+      return out;
+    });
+    if (!overprint && planes.length > 1) {
+      for (let i = 0; i < w * h; i++) {
+        let s = 0;
+        for (const pl of planes) s += pl[i];
+        while (s > Q2) { let mi = 0; for (let j = 1; j < planes.length; j++) if (planes[j][i] > planes[mi][i]) mi = j; planes[mi][i]--; s--; }
+      }
+    }
+    return Object.assign({}, src, { Q: Q2, planes });
+  };
+
   /** Line art: alpha (or darkness, for opaque images) above the threshold becomes a solid line. */
   TC.lineMask = function (imageData, threshold) {
     const { width: w, height: h, data } = imageData;

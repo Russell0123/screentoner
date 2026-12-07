@@ -249,10 +249,57 @@
     return BN;
   };
 
+  /**
+   * Scratch texture: 512 x 512 thresholds made of random short strokes (texel = 1/6 of a screen cell).
+   * A pixel is scratched away when its threshold < s; the strokes appear one by one as s grows,
+   * so the scratched area is exactly s. angle in degrees (counter-clockwise), len in screen cells.
+   */
+  const scratchCache = new Map();
+  TC.scratchTexture = function (angle, len) {
+    const key = Math.round(angle * 10) + '|' + Math.round(len * 10);
+    let tex = scratchCache.get(key);
+    if (tex) return tex;
+    const Z = 512, n = Z * Z, M = Z - 1;
+    const idx = new Int32Array(n).fill(-1);
+    let seed = 987654321;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let covered = 0, st = 0;
+    const L0 = Math.max(2, len * 6);
+    for (; covered < n * 0.985 && st < 400000; st++) {
+      const cx = rnd() * Z, cy = rnd() * Z;
+      const a = ((angle + (rnd() - 0.5) * 16) * Math.PI) / 180;
+      const dx = Math.cos(a), dy = -Math.sin(a);
+      const Ls = L0 * (0.55 + rnd() * 0.9), wmax = 0.7 + rnd() * 0.9;
+      for (let t = -Ls / 2; t <= Ls / 2; t += 0.5) {
+        const r = Math.max(0.45, wmax * Math.sqrt(Math.max(0, 1 - (2 * t / Ls) ** 2)));
+        const px = cx + dx * t, py = cy + dy * t, ri = Math.ceil(r);
+        for (let oy = -ri; oy <= ri; oy++) for (let ox = -ri; ox <= ri; ox++) {
+          const qx = Math.floor(px) + ox, qy = Math.floor(py) + oy;
+          if ((qx + 0.5 - px) ** 2 + (qy + 0.5 - py) ** 2 > r * r) continue;
+          const q = ((qy & M) << 9) | (qx & M);
+          if (idx[q] < 0) { idx[q] = st; covered++; }
+        }
+      }
+    }
+    // order texels by stroke (random within a stroke), then spread to uniform thresholds
+    const perm = new Uint32Array(n), inv = new Uint32Array(n);
+    for (let i = 0; i < n; i++) perm[i] = i;
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
+    for (let i = 0; i < n; i++) inv[perm[i]] = i;
+    const keys = new Float64Array(n);
+    for (let q = 0; q < n; q++) keys[q] = (idx[q] < 0 ? st : idx[q]) * n + perm[q];
+    keys.sort();
+    tex = new Float32Array(n);
+    for (let r = 0; r < n; r++) tex[inv[keys[r] % n]] = (r + 0.5) / n;
+    if (scratchCache.size > 12) scratchCache.clear();
+    scratchCache.set(key, tex);
+    return tex;
+  };
+
   /* -------------------------------------------------------------- renderer */
   /**
    * Turns an output pixel into an ink mask (bit i = ink i printed there).
-   * o: pal, dpi, overprint, screens [{shape, lpi, angle}] (exclusive uses screens[0]),
+   * o: pal, dpi, overprint, screens [{shape, lpi, angle, scratchLen, scratchAngle, scratchAmt}] (exclusive uses screens[0]),
    *    cellMode, src {w, h, Q, planes[k]} | null, docW/docH, scale (output px per doc px),
    *    offX/offY (output px of doc top-left), line {w, h, bits, ink} | null,
    *    plates [{w, h, bits}|null], outW/outH, printSim (draw gained dots), Q (for constant keys).
@@ -277,8 +324,13 @@
       const cos = Math.round(Math.cos(a) * 1e12) / 1e12, sin = Math.round(Math.sin(a) * 1e12) / 1e12;
       const aligned = ang % 90 === 0 && Math.abs(cell - Math.round(cell)) < 1e-6;
       const S = aligned ? Math.max(1, Math.round(cell)) : Math.min(192, Math.max(16, Math.ceil(cell * 2)));
-      const shape = s.shape || 'dot';
-      return { cell, cos, sin, inv: 1 / cell, S, shape, grainInv: 1 / Math.max(1, cell / 3), thr: over && shape !== 'noise' ? TC.thresholdMatrix(S, shape) : null };
+      const scr = s.shape === 'scratch';
+      const shape = scr ? 'dot' : s.shape || 'dot'; // scratch = round dots with strokes scraped out
+      return {
+        cell, cos, sin, inv: 1 / cell, S, shape, grainInv: 1 / Math.max(1, cell / 3),
+        thr: over && shape !== 'noise' ? TC.thresholdMatrix(S, shape) : null,
+        scratch: scr ? { tex: TC.scratchTexture(s.scratchAngle === undefined ? -35 : s.scratchAngle, s.scratchLen || 3), gi: 6 / cell, p: (s.scratchAmt === undefined ? 50 : s.scratchAmt) / 100 } : null,
+      };
     };
     const G = over ? pal.inks.map((_, i) => geom(o.screens[i] || o.screens[0])) : [geom(o.screens[0])];
 
@@ -329,8 +381,26 @@
     const gainQ = new Float32Array(Qp);
     for (let q = 0; q <= Q; q++) gainQ[q] = gamma > 1 ? 1 - Math.pow(1 - q / Q, gamma) : q / Q;
 
+    // scratch: coverage t is split into base dots t^(1-p) with a fraction 1 - t^p scraped away
+    function scratchT(g, ox, oy, i) {
+      const sc = g.scratch;
+      const x = Math.floor(ox * sc.gi) + i * 137, y = Math.floor(oy * sc.gi) + i * 211;
+      return sc.tex[((y & 511) << 9) | (x & 511)];
+    }
+
     // ---- exclusive
     const g0 = G[0];
+    const scrCache = new Map();
+    function scratchInfo(key) {
+      let v = scrCache.get(key);
+      if (v) return v;
+      const f = fracs(key), t = f.reduce((a, b) => a + b, 0), p = g0.scratch.p;
+      const b = t > 0 ? Math.pow(Math.min(1, t), 1 - p) : 0;
+      v = { pat: TC.getPattern(g0.S, f.map((x) => (t > 0 ? (x * b) / t : 0)), 'dot'), s: 1 - Math.pow(Math.min(1, t), p) };
+      if (scrCache.size > 4000) scrCache.clear();
+      scrCache.set(key, v);
+      return v;
+    }
     const patCache = new Map();
     let lastKey = -1, lastPat = null;
     function pattern(key) {
@@ -358,18 +428,20 @@
           let acc = 0;
           for (let i = 0; i < k; i++) { acc += f[i]; if (t < acc) { m = 1 << i; break; } }
         } else {
-          const S = g0.S, p = pattern(key);
+          const S = g0.S, info = g0.scratch ? scratchInfo(key) : null, p = info ? info.pat : pattern(key);
           let fx = ((u - iu) * S) | 0, fy = ((v - iv) * S) | 0;
           if (fx >= S) fx = S - 1;
           if (fy >= S) fy = S - 1;
           const ow = p[fy * S + fx];
-          if (ow) m = 1 << (ow - 1);
+          if (ow && (!info || scratchT(g0, ox, oy, 0) >= info.s)) m = 1 << (ow - 1);
         }
       }
       return anyPlate ? applyPlates(m, ox, oy) : m;
     }
 
     // ---- overprint: every ink has its own screen
+    const scrB = G.map((g) => (g.scratch ? Float32Array.from(gainQ, (f) => Math.pow(f, 1 - g.scratch.p)) : null));
+    const scrS = G.map((g) => (g.scratch ? Float32Array.from(gainQ, (f) => 1 - Math.pow(f, g.scratch.p)) : null));
     function maskOverprint(ox, oy, constKey) {
       let m = 0;
       for (let i = 0; i < k; i++) {
@@ -384,7 +456,7 @@
         } else key = keyAt(ox, oy);
         const q = i === 0 ? key % Qp : i === 1 ? Math.floor(key / Qp) % Qp : Math.floor(key / Qp2) % Qp;
         if (!q) continue;
-        const f = gainQ[q];
+        const f = g.scratch ? scrB[i][q] : gainQ[q];
         let t;
         if (g.shape === 'noise') {
           const sx = Math.floor(ox * g.grainInv) + i * 23, sy = Math.floor(oy * g.grainInv) + i * 41;
@@ -396,7 +468,7 @@
           if (fy >= S) fy = S - 1;
           t = g.thr[fy * S + fx];
         }
-        if (t < f) m |= 1 << i;
+        if (t < f && (!g.scratch || scratchT(g, ox, oy, i) >= scrS[i][q])) m |= 1 << i;
       }
       if (line && lineAt(ox, oy)) m |= lineBit;
       return anyPlate ? applyPlates(m, ox, oy) : m;

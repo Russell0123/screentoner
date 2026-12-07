@@ -8,10 +8,10 @@
 
   const DEF = {
     k: 2, inks: ['#222222', '#e0457b', '#2a8fd6'], paper: '#ffffff', N: 10, gain: 2.5, overprint: false,
-    screens: [{ shape: 'dot', lpi: 60, angle: 45 }, { shape: 'dot', lpi: 60, angle: 15 }, { shape: 'dot', lpi: 60, angle: 75 }],
+    screens: [45, 15, 75].map((angle, i) => ({ shape: 'dot', lpi: 60, angle, scratchLen: 3, scratchAngle: [-35, 55, 10][i], scratchAmt: 50 })),
     editInk: 0, stage: 'chart', swatchMode: 'flat',
     dpi: 600, applyMode: 'cell',
-    convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, lineInk: 0, lineTh: 50,
+    convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, blur: 0, lineInk: 0, lineTh: 50,
     srcDpi: 350, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', scale: 100, offXmm: 0, offYmm: 0,
     previewBg: '#ffffff', outBg: 'preview', viewMode: 'dots', dragMode: 'pan',
   };
@@ -26,7 +26,8 @@
   let pal = null;
   let doc = null;        // {name, w, h}: the drawing's pixel size
   let tone = null;       // ImageData to be screened
-  let toneSrc = null;    // converted planes
+  let toneBase = null;   // converted planes
+  let toneSrc = null;    // converted planes after blur
   let psd = null;        // {width, height, layers, roles[], name}
   let lineImg = null;    // {name, data: ImageData}
   let lineMask = null;   // {w, h, bits, count}
@@ -656,14 +657,23 @@
     setStatus();
   }
   function reconvert() {
-    toneSrc = tone && pal ? TC.convertImage(pal, tone, { mode: S.convMode, bright: S.bright, contrast: S.contrast, lightWeight: S.lightWeight / 100 }) : null;
+    toneBase = tone && pal ? TC.convertImage(pal, tone, { mode: S.convMode, bright: S.bright, contrast: S.contrast, lightWeight: S.lightWeight / 100 }) : null;
+    applyBlur();
     lineMask = lineImg ? TC.lineMask(lineImg.data, S.lineTh) : null;
     updateSourceUI();
   }
+  function applyBlur() {
+    toneSrc = toneBase && S.blur > 0 ? TC.blurPlanes(toneBase, S.blur, pal.overprint) : toneBase;
+  }
+  const blurChanged = debounce(async () => {
+    if (!toneBase) { save(); return; }
+    if (toneBase.w * toneBase.h > 2e6) await busy('模糊中…');
+    applyBlur(); updateSourceUI(); requestRender(); save();
+  }, 160);
   const convChanged = debounce(async () => { await reconvertNow(); requestRender(); save(); }, 220);
   const lineChanged = debounce(() => { lineMask = lineImg ? TC.lineMask(lineImg.data, S.lineTh) : null; updateSourceUI(); requestRender(); save(); }, 120);
 
-  function removeTone() { tone = null; toneSrc = null; psd = null; afterSourceChange(false); }
+  function removeTone() { tone = null; toneBase = null; toneSrc = null; psd = null; afterSourceChange(false); }
   function removeLine() {
     lineImg = null; lineMask = null;
     if (psd) { psd.roles = psd.roles.map((r) => (r === 'line' ? 'off' : r)); renderLayers(); }
@@ -725,12 +735,12 @@
     $('#imName').textContent = doc.name;
     $('#imName').title = doc.name;
     const parts = [`${doc.w}×${doc.h} px`, `${round(m.w, 1)}×${round(m.h, 1)} mm`];
-    if (toneSrc) parts.push(`${toneSrc.uniqueColors} 色`);
+    if (toneBase) parts.push(`${toneBase.uniqueColors} 色`);
     if (lineMask) parts.push('含線稿');
     $('#imSize').textContent = parts.join(' · ');
     let warn = '';
-    if (toneSrc && S.convMode === 'block' && toneSrc.inexact > 0) {
-      const p = (toneSrc.inexact / Math.max(1, toneSrc.opaque)) * 100;
+    if (toneBase && S.convMode === 'block' && toneBase.inexact > 0) {
+      const p = (toneBase.inexact / Math.max(1, toneBase.opaque)) * 100;
       warn = `${round(p, p < 1 ? 2 : 1)}% 不在色表內，已就近對應`;
     }
     $('#imWarn').textContent = warn;
@@ -943,9 +953,11 @@
     ];
     for (let i = 0; i < S.k; i++) {
       const s = S.screens[S.overprint ? i : 0];
-      const shape = { dot: '圓點', line: '線網', noise: '雜訊' }[s.shape];
-      lines.push(`${L[i]} 版  ${S.inks[i]}  ${shape} ${s.lpi} lpi ${s.angle}°${plates[i] ? '  (匯入的色版)' : ''}`);
+      const shape = { dot: '圓點', line: '線網', noise: '雜訊', scratch: '刮網' }[s.shape];
+      const scr = s.shape === 'scratch' ? `（刮痕 ${s.scratchLen} 格 ${s.scratchAngle}° ${s.scratchAmt}%）` : '';
+      lines.push(`${L[i]} 版  ${S.inks[i]}  ${shape} ${s.lpi} lpi ${s.angle}°${scr}${plates[i] ? '  (匯入的色版)' : ''}`);
     }
+    if (S.blur > 0) lines.push(`模糊 ${S.blur} px（原圖像素）`);
     if (lineMask) lines.push(`線稿 → ${L[Math.min(S.lineInk, S.k - 1)]} 版`);
     return lines.join('\n') + '\n';
   }
@@ -1011,6 +1023,9 @@
   numCtl({ host: $('#ctlWeight'), label: '色相 ↔ 明度', title: '對色時優先保留色相，或優先保留明暗', min: 0, max: 100, step: 1, digits: 0,
     presets: [{ label: '色相', v: 0 }, { label: '均衡', v: 50 }, { label: '明度', v: 100 }],
     get: () => S.lightWeight, set: (v, fin) => { S.lightWeight = v; if (tone) convChanged(); else if (fin) save(); } });
+  numCtl({ host: $('#ctlBlur'), label: '模糊', title: '以原圖像素為單位，讓顏色交界的網點漸變過渡', min: 0, max: 40, step: 0.5, digits: 1, unit: 'px', hardMin: 0, hardMax: 300,
+    presets: [0, 2, 5, 10].map((v) => ({ label: String(v), v })),
+    get: () => S.blur, set: (v) => { S.blur = v; blurChanged(); } });
   numCtl({ host: $('#ctlLineTh'), label: '線稿門檻', min: 1, max: 99, step: 1, digits: 0, unit: '%',
     get: () => S.lineTh, set: (v, fin) => { S.lineTh = v; if (lineImg) lineChanged(); else if (fin) save(); } });
 
@@ -1020,6 +1035,12 @@
   numCtl({ host: $('#ctlAngle'), label: '角度', min: -90, max: 90, step: 0.5, digits: 1, unit: '°', hardMin: -360, hardMax: 360,
     presets: [0, 15, 45, 75].map((v) => ({ label: v + '°', v })),
     get: () => curScreen().angle, set: (v, fin) => { curScreen().angle = v; dotsChanged(fin); } });
+  numCtl({ host: $('#ctlScrLen'), label: '刮痕長度', min: 1, max: 12, step: 0.5, digits: 1, unit: '格',
+    get: () => curScreen().scratchLen, set: (v, fin) => { curScreen().scratchLen = v; dotsChanged(fin); } });
+  numCtl({ host: $('#ctlScrAngle'), label: '刮痕角度', min: -90, max: 90, step: 1, digits: 0, unit: '°', hardMin: -360, hardMax: 360,
+    get: () => curScreen().scratchAngle, set: (v, fin) => { curScreen().scratchAngle = v; dotsChanged(fin); } });
+  numCtl({ host: $('#ctlScrAmt'), label: '刮除比例', title: '變淺的部分有多少是靠刮痕（其餘靠縮小網點）', min: 0, max: 100, step: 1, digits: 0, unit: '%',
+    get: () => curScreen().scratchAmt, set: (v, fin) => { curScreen().scratchAmt = v; dotsChanged(fin); } });
   numCtl({ host: $('#ctlDpi'), label: '解析度', min: 150, max: 2400, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 36, hardMax: 4800,
     presets: [350, 600, 1200].map((v) => ({ label: String(v), v })),
     get: () => S.dpi, set: (v, fin) => { S.dpi = v; dotsChanged(fin); layoutChanged(fin); } });
@@ -1045,7 +1066,7 @@
   onSeg('#stageTab', setStage);
   onSeg('#printMode', (v) => { S.overprint = v === 'ov'; selected = -1; syncScreenUI(); paletteChanged(true); dotsChanged(true); });
   onSeg('#screenInk', (v) => { S.editInk = +v; syncScreenUI(); });
-  onSeg('#shape', (v) => { curScreen().shape = v; dotsChanged(true); });
+  onSeg('#shape', (v) => { curScreen().shape = v; $('#scratchBox').hidden = v !== 'scratch'; dotsChanged(true); });
   onSeg('#lineInk', (v) => { S.lineInk = +v; save(); requestRender(); });
   onSeg('#convMode', (v) => { S.convMode = v; if (tone) convChanged(); else save(); });
   onSeg('#swatchMode', (v) => { S.swatchMode = v; save(); drawChart(); });
@@ -1058,6 +1079,7 @@
     $('#screenInk').hidden = !(S.overprint && S.k > 1);
     setSeg('#screenInk', S.editInk);
     setSeg('#shape', curScreen().shape);
+    $('#scratchBox').hidden = curScreen().shape !== 'scratch';
     updateControls(); updateInfo();
   }
   $('#previewBg').addEventListener('input', (e) => { S.previewBg = e.target.value; save(); renderSoon(); });
@@ -1087,7 +1109,7 @@
   $('#expGPL').addEventListener('click', () => TC.download(TC.exportGPL(pal), baseName() + '.gpl'));
   $('#expACO').addEventListener('click', () => TC.download(TC.exportACO(pal), baseName() + '.aco'));
   $('#expASE').addEventListener('click', () => TC.download(TC.exportASE(pal), baseName() + '.ase'));
-  const CFG_KEYS = ['k', 'paper', 'N', 'gain', 'overprint', 'dpi', 'applyMode', 'srcDpi', 'convMode', 'bright', 'contrast', 'lightWeight', 'lineInk', 'lineTh'];
+  const CFG_KEYS = ['k', 'paper', 'N', 'gain', 'overprint', 'dpi', 'applyMode', 'srcDpi', 'convMode', 'bright', 'contrast', 'lightWeight', 'blur', 'lineInk', 'lineTh'];
   $('#saveCfg').addEventListener('click', () => {
     const cfg = { app: 'screentoner', version: 2, inks: S.inks, screens: S.screens };
     CFG_KEYS.forEach((key) => { cfg[key] = S[key]; });
@@ -1153,7 +1175,7 @@
   }).observe(document.body);
 
   window.screentoner = {
-    state: S, plates, get palette() { return pal; }, get toneSrc() { return toneSrc; }, get lineMask() { return lineMask; }, get doc() { return doc; },
+    state: S, plates, get palette() { return pal; }, get toneSrc() { return toneSrc; }, get toneBase() { return toneBase; }, get lineMask() { return lineMask; }, get doc() { return doc; },
     get chart() { return chart; }, loadToneFile, loadLineFile, exportHalftone, exportZip, exportPlate, fitView, setZoom, makeRenderer, setStage,
   };
 
