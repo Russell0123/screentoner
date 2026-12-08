@@ -13,7 +13,7 @@
     stage: 'chart', swatchMode: 'flat', panel: 'img', viewPlate: -1,
     dpi: 600, applyMode: 'cell',
     convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, blur: 0, lineInk: 0, lineTh: 50,
-    srcDpi: 600, sampleV: 2, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', lockRatio: true,
+    sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', lockRatio: true,
     basePx: null, // pixel size of the first image (or PSD document): the "same as original" size
     layers: [],   // [{id, name, role: tone|line|off, iw, ih, x, y, w, h}] top first; x/y/w/h in mm on the canvas
     selLayer: null,
@@ -24,8 +24,8 @@
     const cur = localStorage.getItem(STORE);
     if (cur) {
       const o = JSON.parse(cur);
-      // the image dpi used to set the print size; now it is a sampling density, so start from the new default
-      if (o.sampleV !== 2) { delete o.srcDpi; o.sampleV = 2; }
+      // the separate image dpi is gone: the image is always sampled at the output dpi
+      delete o.srcDpi; delete o.sampleV;
       ['layers', 'basePx', 'selLayer', 'viewMode', 'editInk', 'scale', 'offXmm', 'offYmm'].forEach((k) => delete o[k]);
       if (o.panel === 'line') o.panel = 'img';
       if (o.panel === 'plates') o.panel = 'screen';
@@ -100,8 +100,8 @@
   const REF_DPI = 350;
   /** Output px per composited px. */
   const srcScale = () => (doc ? outPx().W / doc.w : 1);
-  /** Composited px per output px after resampling to the image dpi (never above the output dpi). */
-  const sampleRatio = () => (Math.min(S.srcDpi, S.dpi) / S.dpi) * srcScale();
+  /** Composited px per output px after resampling to the output dpi. */
+  const sampleRatio = () => srcScale();
   const dpr = () => window.devicePixelRatio || 1;
   const anyPlate = () => plates.slice(0, S.k).some(Boolean);
   const canExport = () => !!doc || anyPlate();
@@ -695,7 +695,7 @@
     sampledAt = '';
     applyResample();
   }
-  /** Resample the separated image so it carries S.srcDpi pixels per inch on paper. */
+  /** Resample the separated image to the output dpi on paper (capped at 24M px). */
   function applyResample() {
     if (!toneBlur) { toneSrc = null; sampledAt = ''; return; }
     let r = sampleRatio();
@@ -1584,7 +1584,7 @@
       if (levels < S.N + 1) {
         const w = document.createElement('span');
         w.className = 'warn';
-        w.textContent = `\n少於色表 ${S.N + 1} 階：提高解析度或降低線數`;
+        w.textContent = `\n少於色表 ${S.N + 1} 階：提高輸出解析度或降低線數`;
         el.appendChild(w);
       }
     }
@@ -1604,7 +1604,7 @@
     t('screen', (same ? `${round(sc[0].lpi, 1)} lpi · ${SHAPE_NAME[sc[0].shape]}` : '各版不同') + (np ? ` · ${np} 替換` : ''));
     const pr = PRESETS.find((q) => q.id === S.sizePreset);
     t('layout', pr && pr.id !== 'src' ? pr.label : `${round(S.outWmm, 0)}×${round(S.outHmm, 0)} mm`);
-    t('out', S.outBg === 'transparent' ? '透明 PNG' : S.outBg === 'white' ? '白底 PNG' : '同預覽');
+    t('out', `${S.dpi} dpi · ${S.outBg === 'transparent' ? '透明' : S.outBg === 'white' ? '白底' : '同預覽'}`);
   }
 
   /* ------------------------------------------------------ build controls */
@@ -1662,10 +1662,6 @@
   sizeCtl($('#ctlH'), '高', 'outHmm');
   $('#lockRatio').addEventListener('click', () => { S.lockRatio = !S.lockRatio; $('#lockRatio').setAttribute('aria-pressed', String(S.lockRatio)); save(); });
 
-  keep(numCtl({ host: $('#ctlSrcDpi'), label: '圖片解析度', min: 36, max: () => S.dpi, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 10, hardMax: () => S.dpi, nudge: 10,
-    title: '圖片印在紙上每英吋幾個像素，尺寸不變。越高像素越多、越平滑；高於原圖時平滑放大。最高等於輸出解析度。',
-    presets: [150, 300, 600, 1200].map((v) => ({ label: String(v), v })),
-    get: () => Math.min(S.srcDpi, S.dpi), set: (v, fin) => { S.srcDpi = v; layoutChanged(fin); } }));
 
   /* ------------------------------------------------------ wiring */
   onSeg('#stageTab', setStage);
@@ -1710,7 +1706,7 @@
   $('#expGPL').addEventListener('click', () => TC.download(TC.exportGPL(pal), baseName() + '.gpl'));
   $('#expACO').addEventListener('click', () => TC.download(TC.exportACO(pal), baseName() + '.aco'));
   $('#expASE').addEventListener('click', () => TC.download(TC.exportASE(pal), baseName() + '.ase'));
-  const CFG_KEYS = ['k', 'paper', 'N', 'gain', 'overprint', 'dpi', 'applyMode', 'srcDpi', 'convMode', 'bright', 'contrast', 'lightWeight', 'blur', 'lineInk', 'lineTh'];
+  const CFG_KEYS = ['k', 'paper', 'N', 'gain', 'overprint', 'dpi', 'applyMode', 'convMode', 'bright', 'contrast', 'lightWeight', 'blur', 'lineInk', 'lineTh'];
   $('#saveCfg').addEventListener('click', () => {
     const cfg = { app: 'screentoner', version: 2, inks: S.inks, screens: S.screens };
     CFG_KEYS.forEach((key) => { cfg[key] = S[key]; });
