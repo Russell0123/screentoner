@@ -4,13 +4,20 @@
   const TC = (window.TC = window.TC || {});
 
   /* Toast message (alert() is blocked inside sandboxed viewers). */
-  TC.notify = function (msg, ms) {
+  TC.notify = function (msg, ms, action) {
     let el = document.getElementById('toast');
     if (!el) { el = document.createElement('div'); el.id = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
     el.textContent = msg;
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = action.label;
+      b.addEventListener('click', () => { el.classList.remove('show'); action.fn(); });
+      el.appendChild(b);
+    }
+    el.classList.toggle('act', !!action);
     el.classList.add('show');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove('show'), ms || 4000);
+    el._t = setTimeout(() => el.classList.remove('show'), ms || (action ? 9000 : 4000));
   };
 
   const CRC_TABLE = (() => {
@@ -154,19 +161,18 @@
     cv.width = w; cv.height = h + foot;
     const ctx = cv.getContext('2d');
     const id = ctx.createImageData(w, h);
-    TC.chartPaint(model, fit, id, (e) => pal.entries[e].rgb, [122, 122, 122, 255]);
+    TC.chartPaint(model, fit, id, (e) => pal.entries[e].rgb, [0, 0, 0, 0]); // transparent around the chart
     ctx.putImageData(id, 0, 0);
-    ctx.fillStyle = '#7a7a7a'; ctx.fillRect(0, h, w, foot);
     ctx.font = '600 15px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const c of model.corners) {
       const p = TC.chartCorner(model, fit, c, 34);
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#808080'; // readable on light and dark canvases
       ctx.fillText(c.label + ' 100%', p.x, p.y);
     }
     ctx.font = '12px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#f2f2f2';
+    ctx.fillStyle = '#808080';
     ctx.fillText(`Screentoner · ${pal.overprint ? '疊印' : '不疊印'} · ${pal.k} 色 ${pal.inks.join(' ')} · 紙 ${pal.paper} · 每色 ${pal.N} 格 · 網點擴大 ${pal.gain} · ${pal.entries.length} 色`, 14, h + foot / 2);
     return cv;
   };

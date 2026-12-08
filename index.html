@@ -23,18 +23,28 @@
       <button data-v="chart" role="tab">色表</button>
       <button data-v="image" role="tab">圖片</button>
     </div>
+    <div class="history">
+      <button class="icon" id="undoBtn" title="上一步（Ctrl+Z）" aria-label="上一步" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
+      <button class="icon" id="redoBtn" title="下一步（Ctrl+Shift+Z）" aria-label="下一步" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg></button>
+    </div>
   </header>
 
   <!-- ================= LEFT: inks & palette ================= -->
   <aside class="pane left">
     <section class="sec">
-      <div class="sec-head"><h2>印刷方式</h2>
+      <div class="sec-head"><h2>墨色</h2>
         <div class="seg sm" id="printMode">
           <button data-v="ex" title="同一位置只上一種墨，各色共用網點格">不疊印</button>
           <button data-v="ov" title="各色各自一層網點，可以重疊">疊印</button>
         </div>
       </div>
       <div id="inkList" class="inklist"></div>
+      <button class="addink" id="recommendInks" type="button" title="依目前的圖片，從常用墨色挑出最能重現它的組合">依目前圖片推薦墨色</button>
+      <div class="inkpop" id="inkPop" hidden>
+        <input type="search" id="inkSearch" placeholder="搜尋墨色" aria-label="搜尋墨色">
+        <div class="libgrid" id="libGrid"></div>
+        <p class="note">色碼為近似值，實際墨色以印刷廠色樣為準</p>
+      </div>
       <div id="ctlN"></div>
       <div id="ctlGain"></div>
     </section>
@@ -54,11 +64,6 @@
         <button id="expGPL" title="GIMP / Krita / Clip Studio">.gpl</button>
         <button id="expACO" title="Photoshop">.aco</button>
         <button id="expASE" title="Adobe Swatch Exchange">.ase</button>
-      </div>
-      <div class="btnrow two">
-        <button id="saveCfg">儲存設定</button>
-        <button id="loadCfg">載入設定</button>
-        <input type="file" id="cfgFile" accept=".json,application/json" hidden>
       </div>
     </section>
   </aside>
@@ -90,7 +95,9 @@
           <button data-v="press" title="加上網點擴大後的樣子">印刷模擬</button>
           <button data-v="avg" title="每格對應到的色表色">色表色</button>
           <button data-v="src">原圖</button>
+          <button data-v="plate" title="只看單一色版">色版</button>
         </div>
+        <div class="seg sm" id="viewPlate" hidden></div>
         <span class="vsep"></span>
         <div class="seg sm" id="dragMode"><button data-v="pan" title="拖曳平移（空白鍵＋拖曳也可）">平移</button><button data-v="move">移動圖片</button></div>
         <span class="vsep"></span>
@@ -109,8 +116,16 @@
 
   <!-- ================= RIGHT ================= -->
   <aside class="pane right">
+    <nav class="tiles" id="tiles" aria-label="設定分類">
+      <button data-v="img"><b>圖片</b><span></span></button>
+      <button data-v="line"><b>線稿</b><span></span></button>
+      <button data-v="screen"><b>網點</b><span></span></button>
+      <button data-v="layout"><b>版面</b><span></span></button>
+      <button data-v="plates"><b>色版</b><span></span></button>
+      <button data-v="out"><b>輸出</b><span></span></button>
+    </nav>
     <div class="rscroll">
-      <section class="sec">
+      <section class="sec panel" data-p="img">
         <div class="sec-head"><h2>圖片</h2><button class="mini" id="openImg">匯入</button><button class="mini ghost" id="removeImg" hidden>移除</button></div>
         <div id="layerBox" hidden><div class="layers" id="layerList"></div></div>
         <div class="field-row">
@@ -126,15 +141,15 @@
         <div id="ctlBlur"></div>
       </section>
 
-      <section class="sec" id="lineSec">
+      <section class="sec panel" data-p="line" id="lineSec">
         <div class="sec-head"><h2>線稿</h2><button class="mini" id="openLine">匯入</button><button class="mini ghost" id="removeLine" hidden>移除</button></div>
         <p class="note" id="lineInfo">不打網點，以單一墨色實印</p>
         <div class="field-row"><span class="flabel">線稿顏色</span><div class="seg sm" id="lineInk"></div></div>
         <div id="ctlLineTh"></div>
       </section>
 
-      <section class="sec">
-        <div class="sec-head"><h2>網點</h2><div class="seg sm" id="screenInk" hidden></div></div>
+      <section class="sec panel" data-p="screen">
+        <div class="sec-head"><h2>網點</h2><div class="seg sm" id="screenInk" hidden></div><button class="mini ghost" id="resetScreens" title="各版同線數 100 lpi，角度 45° / 75° / 105°">預設</button></div>
         <div class="field-row"><span class="flabel">形狀</span>
           <div class="seg sm" id="shape"><button data-v="dot">圓點</button><button data-v="line">線網</button><button data-v="noise">雜訊</button><button data-v="scratch" title="圓點加上隨機刮痕，越亮刮越多">刮網</button></div>
         </div>
@@ -148,17 +163,14 @@
         <p class="note" id="dotInfo"></p>
       </section>
 
-      <section class="sec">
-        <div class="sec-head"><h2>輸出尺寸</h2>
+      <section class="sec panel" data-p="layout">
+        <div class="sec-head"><h2>版面</h2>
           <div class="seg sm" id="unit"><button data-v="mm">mm</button><button data-v="px">px</button><button data-v="in">in</button></div>
         </div>
         <div class="chips" id="sizeChips"></div>
         <div id="ctlW"></div>
         <div id="ctlH"></div>
-      </section>
-
-      <section class="sec">
-        <div class="sec-head"><h2>圖片擺放</h2></div>
+        <h3 class="sub">圖片擺放</h3>
         <div id="ctlSrcDpi"></div>
         <div id="ctlScale"></div>
         <div id="ctlX"></div>
@@ -170,19 +182,25 @@
           <button class="mini" id="resetImg">100%</button>
           <button class="mini" id="cropToImg" title="輸出尺寸貼齊圖片">貼齊</button>
         </div>
-      </section>
-
-      <section class="sec">
-        <div class="sec-head"><h2>背景</h2></div>
         <div class="field-row"><span class="flabel">預覽背景</span><input type="color" id="previewBg"><button class="mini" id="bgFromPaper">同紙色</button></div>
-        <div class="field-row"><span class="flabel">輸出背景</span>
-          <div class="seg sm" id="outBg"><button data-v="preview">同預覽</button><button data-v="white">白色</button><button data-v="transparent">透明</button></div>
-        </div>
       </section>
 
-      <section class="sec">
-        <div class="sec-head"><h2>色版</h2></div>
+      <section class="sec panel" data-p="plates">
+        <div class="sec-head"><h2>色版</h2><span class="count" id="plateInfo"></span></div>
         <div class="plates" id="plateList"></div>
+      </section>
+
+      <section class="sec panel" data-p="out">
+        <div class="sec-head"><h2>輸出</h2></div>
+        <div class="field-row"><span class="flabel">背景</span>
+          <div class="seg sm" id="outBg"><button data-v="transparent">透明</button><button data-v="white">白色</button><button data-v="preview">同預覽</button></div>
+        </div>
+        <p class="note" id="outNote"></p>
+        <div class="btnrow two">
+          <button id="saveCfg">儲存設定</button>
+          <button id="loadCfg">載入設定</button>
+          <input type="file" id="cfgFile" accept=".json,application/json" hidden>
+        </div>
       </section>
     </div>
 
@@ -190,7 +208,7 @@
       <div class="outinfo" id="outInfo"></div>
       <div class="btnrow two">
         <button class="primary" id="exportPNG">輸出 PNG</button>
-        <button class="primary alt" id="exportZip" title="合成圖＋每色一張黑白色版">全部色版 ZIP</button>
+        <button class="primary alt" id="exportZip" title="合成圖＋每色一張色版">全部色版 ZIP</button>
       </div>
       <div class="progress" id="progress" hidden><div class="bar"></div><span></span></div>
     </div>
@@ -201,6 +219,7 @@
 <script src="js/convert.js"></script>
 <script src="js/chart.js"></script>
 <script src="js/io.js"></script>
+<script src="js/inks.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

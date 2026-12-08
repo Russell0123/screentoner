@@ -3,25 +3,68 @@
   'use strict';
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
-  const STORE = 'screentoner.v3';
+  const STORE = 'screentoner.v4';
   const L = TC.INK_LETTERS;
 
   const DEF = {
     k: 2, inks: ['#222222', '#e0457b', '#2a8fd6'], paper: '#ffffff', N: 10, gain: 2.5, overprint: false,
-    screens: [45, 15, 75].map((angle, i) => ({ shape: 'dot', lpi: 60, angle, scratchLen: 3, scratchAngle: [-35, 55, 10][i], scratchAmt: 50 })),
-    editInk: 0, stage: 'chart', swatchMode: 'flat',
+    // same shape and lpi on every plate, angles 30 degrees apart from 45 (avoids moire)
+    screens: [45, 75, 105].map((angle, i) => ({ shape: 'dot', lpi: 100, angle, scratchLen: 3, scratchAngle: [-35, 55, 10][i], scratchAmt: 50 })),
+    editInk: -1, stage: 'chart', swatchMode: 'flat', panel: 'img', viewPlate: 0,
     dpi: 600, applyMode: 'cell',
     convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, blur: 0, lineInk: 0, lineTh: 50,
     srcDpi: 350, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', scale: 100, offXmm: 0, offYmm: 0,
-    previewBg: '#ffffff', outBg: 'preview', viewMode: 'dots', dragMode: 'pan',
+    previewBg: '#ffffff', outBg: 'transparent', viewMode: 'dots', dragMode: 'pan',
   };
   const S = JSON.parse(JSON.stringify(DEF));
-  try { Object.assign(S, JSON.parse(localStorage.getItem(STORE) || '{}')); } catch (e) { /* storage unavailable */ }
+  try {
+    const cur = localStorage.getItem(STORE);
+    if (cur) Object.assign(S, JSON.parse(cur));
+    else { // carry over settings from the previous version, with the new screen and output defaults
+      const old = JSON.parse(localStorage.getItem('screentoner.v3') || '{}');
+      delete old.screens; delete old.outBg; delete old.editInk;
+      Object.assign(S, old);
+    }
+  } catch (e) { /* storage unavailable */ }
   S.inks = (S.inks || DEF.inks).slice(0, 3);
   while (S.inks.length < 3) S.inks.push(DEF.inks[S.inks.length]);
   if (!Array.isArray(S.screens)) S.screens = JSON.parse(JSON.stringify(DEF.screens));
   for (let i = 0; i < 3; i++) S.screens[i] = Object.assign({}, DEF.screens[i], S.screens[i] || {});
-  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ } };
+  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ } history.commit(); };
+
+  /* ---- undo / redo of settings (Ctrl+Z, Ctrl+Shift+Z). Images and imported plates are not part of it. */
+  const VIEW_KEYS = ['stage', 'swatchMode', 'panel', 'viewMode', 'viewPlate', 'dragMode', 'editInk', 'unit'];
+  const snap = () => { const o = JSON.parse(JSON.stringify(S)); VIEW_KEYS.forEach((k) => delete o[k]); return JSON.stringify(o); };
+  const history = {
+    stack: [], pos: -1, t: 0, restoring: false,
+    commit() {
+      if (this.restoring) return;
+      const cur = snap();
+      if (this.pos >= 0 && this.stack[this.pos] === cur) return;
+      const now = Date.now();
+      this.stack.length = this.pos + 1;
+      if (this.pos > 0 && now - this.t < 400) this.stack[this.pos] = cur; // merge rapid edits
+      else { this.stack.push(cur); this.pos++; }
+      if (this.stack.length > 200) { this.stack.shift(); this.pos--; }
+      this.t = now;
+      this.sync();
+    },
+    go(d) {
+      const i = this.pos + d;
+      if (i < 0 || i >= this.stack.length) return;
+      this.pos = i;
+      this.t = 0;
+      this.restoring = true;
+      try { restoreState(JSON.parse(this.stack[i])); } finally { this.restoring = false; }
+      try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ }
+      this.sync();
+    },
+    sync() {
+      const u = document.getElementById('undoBtn'), r = document.getElementById('redoBtn');
+      if (u) u.disabled = this.pos <= 0;
+      if (r) r.disabled = this.pos >= this.stack.length - 1;
+    },
+  };
 
   let pal = null;
   let doc = null;        // {name, w, h}: the drawing's pixel size
@@ -51,14 +94,35 @@
   const anyPlate = () => plates.slice(0, S.k).some(Boolean);
   const canExport = () => !!doc || anyPlate();
   function debounce(fn, ms) { let t = 0; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
-  const curScreen = () => S.screens[S.overprint ? S.editInk : 0];
+  const linked = () => !S.overprint || S.k < 2 || S.editInk < 0;
+  const curScreen = () => S.screens[linked() ? 0 : S.editInk];
+  /** Set a screen value: on the plate being edited, or on every plate when they are linked. */
+  function setScreen(key, v) {
+    if (linked()) {
+      if (key === 'angle' || key === 'scratchAngle') { // rotate all plates together, keeping their spacing
+        const d = v - S.screens[0][key];
+        S.screens.forEach((sc) => { sc[key] = Math.round((sc[key] + d) * 10) / 10; });
+      } else S.screens.forEach((sc) => { sc[key] = v; });
+    } else S.screens[S.editInk][key] = v;
+  }
+  /** Per-plate lpi stays within -20% .. +25% of the other plates' mean. */
+  function lpiRange() {
+    if (linked()) return [10, 200];
+    const o = S.screens.slice(0, S.k).filter((_, i) => i !== S.editInk), m = o.reduce((a, b) => a + b.lpi, 0) / o.length;
+    return [Math.max(10, m * 0.8), Math.min(200, m * 1.25)];
+  }
   const activeScreens = () => (S.overprint ? S.screens.slice(0, S.k) : [S.screens[0]]);
 
   function setSeg(sel, v) { $$(sel + ' button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(v))); }
   function onSeg(sel, fn) { $(sel).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b || !b.dataset.v) return; setSeg(sel, b.dataset.v); fn(b.dataset.v); }); }
-  function inkSeg(sel, cur) {
+  function inkSeg(sel, cur, all) {
     const box = $(sel);
     box.innerHTML = '';
+    if (all) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.v = '-1'; b.textContent = '全部'; b.title = '三版連動調整';
+      box.appendChild(b);
+    }
     for (let i = 0; i < S.k; i++) {
       const b = document.createElement('button');
       b.type = 'button'; b.dataset.v = String(i);
@@ -172,10 +236,13 @@
     const row = (tag, value, onSet, removable, cls) => {
       const r = document.createElement('div');
       r.className = 'ink' + (cls ? ' ' + cls : '');
-      r.innerHTML = `<span class="tag"></span><input type="color"><input type="text" class="hex" maxlength="7" spellcheck="false"><span></span>`;
+      r.innerHTML = `<span class="tag"></span><input type="color"><label class="hexbox"><input type="text" class="hex" maxlength="7" spellcheck="false"><span class="iname"></span></label><button class="lib" type="button" title="常用墨色"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><span></span>`;
       r.querySelector('.tag').textContent = tag;
       const cp = r.querySelector('input[type=color]'), hx = r.querySelector('.hex');
       cp.value = value; hx.value = value;
+      r.querySelector('.iname').textContent = TC.inkName(value);
+      r.querySelector('.lib').setAttribute('aria-label', tag + ' 從常用墨色挑選');
+      r.querySelector('.lib').addEventListener('click', (e) => openInkPop(e.currentTarget, (hex) => { cp.value = hex; hx.value = hex; onSet(hex, true); renderInks(); }));
       cp.setAttribute('aria-label', tag + ' 顏色');
       hx.setAttribute('aria-label', tag + ' 色碼');
       cp.addEventListener('input', () => { hx.value = cp.value; onSet(cp.value, false); });
@@ -212,6 +279,7 @@
   function inkCountChanged() {
     selected = -1; hovered = -1;
     S.editInk = Math.min(S.editInk, S.k - 1);
+    S.viewPlate = Math.min(S.viewPlate, S.k - 1);
     S.lineInk = Math.min(S.lineInk, S.k - 1);
     renderInks();
     inkColoursChanged();
@@ -219,8 +287,9 @@
   }
   // everything that shows ink chips
   function inkColoursChanged() {
-    inkSeg('#screenInk', S.editInk);
+    inkSeg('#screenInk', S.editInk, true);
     inkSeg('#lineInk', Math.min(S.lineInk, S.k - 1));
+    inkSeg('#viewPlate', Math.min(S.viewPlate, S.k - 1));
     $('#screenInk').hidden = !(S.overprint && S.k > 1);
     renderPlates();
   }
@@ -475,7 +544,10 @@
         return pack(Math.round(dd[o] * a + bgRgb[0] * (1 - a)), Math.round(dd[o + 1] * a + bgRgb[1] * (1 - a)), Math.round(dd[o + 2] * a + bgRgb[2] * (1 - a)));
       };
     } else {
-      colorAt = (x, y) => T[R.maskAt(x, y)];
+      if (S.viewMode === 'plate') {
+        const bit = 1 << Math.min(S.viewPlate, S.k - 1), ink = T[bit];
+        colorAt = (x, y) => (R.maskAt(x, y) & bit ? ink : bg);
+      } else colorAt = (x, y) => T[R.maskAt(x, y)];
     }
     const LIN = TC.LIN;
     const passes = [{ b: w * h > 1.5e6 ? 4 : 2, ss: 1 }, { b: 1, ss: 1 }];
@@ -567,6 +639,17 @@
     $('#status').textContent = canExport() ? '滾輪縮放 · 空白鍵＋拖曳平移 · 0 整頁 · 1 為 1:1' : ' ';
   }
   window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !$('#inkPop').hidden) { closeInkPop(); return; }
+    const typing = /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName) && !/range|color|button/.test(ev.target.type);
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !typing) {
+      const k = ev.key.toLowerCase();
+      if (k === 'z' || k === 'y') {
+        ev.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        history.go(k === 'y' || ev.shiftKey ? 1 : -1);
+        return;
+      }
+    }
     if (/INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
     if (ev.code === 'Space') { spaceDown = true; if (S.stage === 'image') ev.preventDefault(); return; }
     if (S.stage !== 'image' || !canExport()) return;
@@ -612,9 +695,68 @@
         tone.name = file.name || '貼上的圖片';
       }
       if (plates.some(Boolean)) { plates.fill(null); renderPlates(); TC.notify('換了圖，已清除匯入的色版'); }
+      if (tone) await recommendFor(tone, false);
       await afterSourceChange(true);
     } catch (e) { TC.notify('讀取失敗：' + e.message); setStatus(); }
   }
+  /**
+   * Swap in the library inks that best reproduce the image. Skipped (unless forced) when the picture
+   * was drawn with the current palette.
+   */
+  async function recommendFor(img, force) {
+    if (!force && TC.paletteShare(pal, img) >= 0.9) return false;
+    await busy('挑選推薦墨色…');
+    const rec = TC.recommendInks(img, { k: S.k, paper: S.paper, overprint: S.overprint, gain: S.gain, lightWeight: S.lightWeight / 100 });
+    if (!rec) return false;
+    const prev = S.inks.slice();
+    if (rec.every((h, i) => h === prev[i])) { if (force) TC.notify('目前的墨色已是推薦組合'); return false; }
+    rec.forEach((h, i) => { S.inks[i] = h; });
+    renderInks(); inkColoursChanged(); rebuildPalette(); drawChart(); showDetail(); updateInfo(); save();
+    const names = rec.map((h) => TC.inkName(h) || h).join(' · ');
+    TC.notify(`已依圖片換成推薦墨色：${names}`, 0, { label: '復原', fn: () => {
+      prev.forEach((h, i) => { S.inks[i] = h; });
+      renderInks(); inkColoursChanged(); paletteChanged(true);
+    } });
+    return true;
+  }
+  $('#recommendInks').addEventListener('click', async () => {
+    if (!tone) { TC.notify('先匯入圖片才能推薦墨色'); return; }
+    if (await recommendFor(tone, true)) { reconvert(); requestRender(); }
+  });
+
+  /* ---- common ink picker */
+  let popTarget = null, popPick = null;
+  function openInkPop(anchor, pick) {
+    const pop = $('#inkPop');
+    if (!pop.hidden && popTarget === anchor) { closeInkPop(); return; }
+    popTarget = anchor; popPick = pick;
+    pop.hidden = false;
+    const r = anchor.getBoundingClientRect(), host = pop.offsetParent.getBoundingClientRect();
+    pop.style.top = (r.bottom - host.top + pop.offsetParent.scrollTop + 6) + 'px';
+    $('#inkSearch').value = '';
+    renderLib('');
+    $('#inkSearch').focus();
+  }
+  function closeInkPop() { $('#inkPop').hidden = true; popTarget = null; }
+  function renderLib(q) {
+    const box = $('#libGrid');
+    box.innerHTML = '';
+    TC.INK_LIBRARY.filter((e) => !q || e.name.includes(q) || e.hex.includes(q.toLowerCase())).forEach((e) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.title = `${e.name} ${e.hex}`;
+      b.innerHTML = '<span class="sw"></span><span class="nm"></span>';
+      b.firstChild.style.background = e.hex;
+      b.lastChild.textContent = e.name;
+      b.addEventListener('click', () => { const f = popPick; closeInkPop(); if (f) f(e.hex); });
+      box.appendChild(b);
+    });
+  }
+  $('#inkSearch').addEventListener('input', (e) => renderLib(e.target.value.trim()));
+  document.addEventListener('pointerdown', (e) => {
+    if ($('#inkPop').hidden) return;
+    if (!e.target.closest('#inkPop') && !e.target.closest('.lib')) closeInkPop();
+  });
+
   function applyPsdRoles() {
     const by = (role) => psd.layers.filter((_, i) => psd.roles[i] === role);
     const t = by('tone'), l = by('line');
@@ -722,7 +864,8 @@
     $('#exportZip').disabled = !has;
     $('#removeImg').hidden = !tone && !psd;
     $('#removeLine').hidden = !lineImg;
-    document.querySelectorAll('#plateList button').forEach((b) => { if (b.textContent === '匯出') b.disabled = !has; });
+    document.querySelectorAll('#plateList button[data-needs]').forEach((b) => { b.disabled = !has; });
+    updateTiles(); thumbsSoon();
     $('#openImg').textContent = tone || psd ? '更換' : '匯入';
     $('#openLine').textContent = lineImg ? '更換' : '匯入';
     // line info
@@ -765,30 +908,83 @@
     for (let i = 0; i < S.k; i++) {
       const r = document.createElement('div');
       r.className = 'plate';
-      const chip = document.createElement('span');
-      chip.className = 'chip lg'; chip.style.background = S.inks[i];
-      const t = document.createElement('div');
-      t.className = 'ptxt';
+      const th = document.createElement('canvas');
+      th.className = 'pthumb'; th.width = 192; th.height = 144;
+      th.setAttribute('role', 'img'); th.setAttribute('aria-label', L[i] + ' 版縮圖');
+      const body = document.createElement('div');
+      body.className = 'pbody';
       const p = plates[i];
-      t.innerHTML = `<b>${L[i]} 版</b><span></span>`;
-      t.lastChild.textContent = p ? (p.w === W && p.h === H ? '已替換' : `已替換 · ${p.w}×${p.h} 縮放對應`) : '';
-      if (p) t.lastChild.className = 'on';
-      const ex = document.createElement('button');
-      ex.className = 'mini'; ex.type = 'button'; ex.textContent = '匯出'; ex.disabled = !canExport();
-      ex.addEventListener('click', () => exportPlate(i));
-      const im = document.createElement('button');
-      im.className = 'mini'; im.type = 'button'; im.textContent = '匯入';
-      im.title = '黑白圖：黑 = 上墨，取代這一色的網點';
-      im.addEventListener('click', () => { plateTarget = i; $('#plateFile').click(); });
-      r.append(chip, t, ex, im);
-      if (p) {
-        const x = document.createElement('button');
-        x.className = 'mini ghost'; x.type = 'button'; x.textContent = '×'; x.title = '還原為自動';
-        x.addEventListener('click', () => { plates[i] = null; renderPlates(); updateSourceUI(); requestRender(); });
-        r.appendChild(x);
-      } else r.appendChild(document.createElement('span'));
+      const head = document.createElement('div');
+      head.className = 'ptxt';
+      head.innerHTML = '<span class="chip"></span><b></b><span class="pcov"></span>';
+      head.firstChild.style.background = S.inks[i];
+      head.children[1].textContent = `${L[i]} 版`;
+      if (p) { const t = document.createElement('span'); t.className = 'on'; t.textContent = p.w === W && p.h === H ? '已替換' : `已替換 ${p.w}×${p.h}`; head.appendChild(t); }
+      const acts = document.createElement('div');
+      acts.className = 'pacts';
+      const btn = (text, title, fn, needs) => {
+        const b = document.createElement('button');
+        b.className = 'mini'; b.type = 'button'; b.textContent = text; if (title) b.title = title;
+        if (needs) { b.dataset.needs = '1'; b.disabled = !canExport(); }
+        b.addEventListener('click', fn);
+        acts.appendChild(b);
+      };
+      btn('匯出', '黑墨、透明背景的 PNG', () => exportPlate(i), true);
+      btn('匯入', '黑白或透明底的圖：有墨 = 上墨，取代這一色的網點', () => { plateTarget = i; $('#plateFile').click(); });
+      btn('放大', '在主畫面只看這一版', () => showPlate(i), true);
+      if (p) btn('還原', '改回自動分色的網點', () => { plates[i] = null; renderPlates(); updateSourceUI(); requestRender(); });
+      body.append(head, acts);
+      r.append(th, body);
+      th.addEventListener('click', () => { if (canExport()) showPlate(i); });
       box.appendChild(r);
     }
+    $('#plateInfo').textContent = `${S.outBg === 'transparent' ? '透明背景' : S.outBg === 'white' ? '白底' : '同預覽背景'} · ${S.dpi} dpi`;
+    thumbsSoon();
+  }
+  function showPlate(i) {
+    S.viewPlate = i; S.viewMode = 'plate';
+    setSeg('#viewMode', 'plate'); setSeg('#viewPlate', i); $('#viewPlate').hidden = false;
+    save();
+    if (S.stage !== 'image') setStage('image'); else requestRender();
+  }
+  /** Plate thumbnails: ink coverage per thumbnail pixel (4 x 4 samples), drawn in the ink colour over transparency. */
+  const thumbsSoon = debounce(() => drawThumbs(), 350);
+  function drawThumbs() {
+    if (S.panel !== 'plates') return;
+    const cvs = Array.from(document.querySelectorAll('#plateList .pthumb'));
+    if (!cvs.length) return;
+    const has = canExport() && pal;
+    const { W, H } = outPx();
+    const tw = 192, th = 144, f = Math.min(tw / W, th / H), w = Math.max(1, Math.round(W * f)), h = Math.max(1, Math.round(H * f));
+    const ox = Math.floor((tw - w) / 2), oy = Math.floor((th - h) / 2);
+    const k = S.k, cov = new Float32Array(k * w * h), tot = new Float64Array(k);
+    if (has) {
+      const R = makeRenderer({ printSim: false }), sx = W / w, sy = H / h;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        for (let j = 0; j < 4; j++) for (let i2 = 0; i2 < 4; i2++) {
+          const m = R.maskAt(Math.floor((x + (i2 + 0.5) / 4) * sx) + 0.5, Math.floor((y + (j + 0.5) / 4) * sy) + 0.5);
+          if (m) for (let i = 0; i < k; i++) if (m & (1 << i)) cov[i * w * h + y * w + x] += 1 / 16;
+        }
+      }
+    }
+    cvs.forEach((c, i) => {
+      if (i >= k) return;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, tw, th);
+      const id = ctx.createImageData(w, h), D = id.data, col = TC.hexToRgb(S.inks[i]);
+      let sum = 0;
+      for (let p = 0; p < w * h; p++) {
+        const a = cov[i * w * h + p];
+        sum += a;
+        D[p * 4] = col[0]; D[p * 4 + 1] = col[1]; D[p * 4 + 2] = col[2]; D[p * 4 + 3] = Math.round(a * 255);
+      }
+      tot[i] = sum / (w * h);
+      ctx.putImageData(id, ox, oy);
+      ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 1;
+      ctx.strokeRect(ox + 0.5, oy + 0.5, w - 1, h - 1);
+      const lbl = c.parentNode.querySelector('.pcov');
+      if (lbl) lbl.textContent = has ? `覆蓋 ${round(tot[i] * 100, 1)}%` : '';
+    });
   }
   $('#plateFile').addEventListener('change', async (e) => {
     const f = e.target.files[0];
@@ -907,7 +1103,8 @@
     const U = new Uint32Array(T);
     return (m) => U[m];
   }
-  const platePick = (i) => (m) => (m & (1 << i) ? 0xff000000 : 0xffffffff);
+  // plates: black ink; everything else transparent (white when the output background is not transparent)
+  const platePick = (i) => { const off = S.outBg === 'transparent' ? 0 : 0xffffffff; return (m) => (m & (1 << i) ? 0xff000000 : off); };
 
   let exporting = false;
   async function withProgress(fn) {
@@ -983,6 +1180,7 @@
   /* ------------------------------------------------------ info */
   function updateInfo() {
     if (!pal) return;
+    updateTiles();
     const s = curScreen();
     const el = $('#dotInfo');
     const cellPx = S.dpi / s.lpi;
@@ -1029,18 +1227,18 @@
   numCtl({ host: $('#ctlLineTh'), label: '線稿門檻', min: 1, max: 99, step: 1, digits: 0, unit: '%',
     get: () => S.lineTh, set: (v, fin) => { S.lineTh = v; if (lineImg) lineChanged(); else if (fin) save(); } });
 
-  numCtl({ host: $('#ctlLpi'), label: '線數', min: 10, max: 150, step: 0.5, log: true, digits: 1, unit: 'lpi',
-    presets: [50, 60, 65, 85].map((v) => ({ label: String(v), v })),
-    get: () => curScreen().lpi, set: (v, fin) => { curScreen().lpi = v; dotsChanged(fin); } });
+  numCtl({ host: $('#ctlLpi'), label: '線數', min: () => lpiRange()[0], max: () => lpiRange()[1], hardMin: () => lpiRange()[0], hardMax: () => lpiRange()[1], step: 0.5, log: true, digits: 1, unit: 'lpi',
+    presets: [60, 85, 100, 120].map((v) => ({ label: String(v), v })),
+    get: () => curScreen().lpi, set: (v, fin) => { setScreen('lpi', v); dotsChanged(fin); } });
   numCtl({ host: $('#ctlAngle'), label: '角度', min: -90, max: 90, step: 0.5, digits: 1, unit: '°', hardMin: -360, hardMax: 360,
     presets: [0, 15, 45, 75].map((v) => ({ label: v + '°', v })),
-    get: () => curScreen().angle, set: (v, fin) => { curScreen().angle = v; dotsChanged(fin); } });
+    get: () => curScreen().angle, set: (v, fin) => { setScreen('angle', v); dotsChanged(fin); } });
   numCtl({ host: $('#ctlScrLen'), label: '刮痕長度', min: 1, max: 12, step: 0.5, digits: 1, unit: '格',
-    get: () => curScreen().scratchLen, set: (v, fin) => { curScreen().scratchLen = v; dotsChanged(fin); } });
+    get: () => curScreen().scratchLen, set: (v, fin) => { setScreen('scratchLen', v); dotsChanged(fin); } });
   numCtl({ host: $('#ctlScrAngle'), label: '刮痕角度', min: -90, max: 90, step: 1, digits: 0, unit: '°', hardMin: -360, hardMax: 360,
-    get: () => curScreen().scratchAngle, set: (v, fin) => { curScreen().scratchAngle = v; dotsChanged(fin); } });
+    get: () => curScreen().scratchAngle, set: (v, fin) => { setScreen('scratchAngle', v); dotsChanged(fin); } });
   numCtl({ host: $('#ctlScrAmt'), label: '刮除比例', title: '變淺的部分有多少是靠刮痕（其餘靠縮小網點）', min: 0, max: 100, step: 1, digits: 0, unit: '%',
-    get: () => curScreen().scratchAmt, set: (v, fin) => { curScreen().scratchAmt = v; dotsChanged(fin); } });
+    get: () => curScreen().scratchAmt, set: (v, fin) => { setScreen('scratchAmt', v); dotsChanged(fin); } });
   numCtl({ host: $('#ctlDpi'), label: '解析度', min: 150, max: 2400, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 36, hardMax: 4800,
     presets: [350, 600, 1200].map((v) => ({ label: String(v), v })),
     get: () => S.dpi, set: (v, fin) => { S.dpi = v; dotsChanged(fin); layoutChanged(fin); } });
@@ -1066,18 +1264,56 @@
   onSeg('#stageTab', setStage);
   onSeg('#printMode', (v) => { S.overprint = v === 'ov'; selected = -1; syncScreenUI(); paletteChanged(true); dotsChanged(true); });
   onSeg('#screenInk', (v) => { S.editInk = +v; syncScreenUI(); });
-  onSeg('#shape', (v) => { curScreen().shape = v; $('#scratchBox').hidden = v !== 'scratch'; dotsChanged(true); });
+  onSeg('#shape', (v) => { setScreen('shape', v); $('#scratchBox').hidden = v !== 'scratch'; dotsChanged(true); });
   onSeg('#lineInk', (v) => { S.lineInk = +v; save(); requestRender(); });
   onSeg('#convMode', (v) => { S.convMode = v; if (tone) convChanged(); else save(); });
   onSeg('#swatchMode', (v) => { S.swatchMode = v; save(); drawChart(); });
   onSeg('#applyMode', (v) => { S.applyMode = v; dotsChanged(true); });
   onSeg('#unit', (v) => { S.unit = v; save(); updateControls(); });
-  onSeg('#viewMode', (v) => { S.viewMode = v; save(); requestRender(); });
+  onSeg('#viewMode', (v) => { S.viewMode = v; $('#viewPlate').hidden = v !== 'plate'; save(); requestRender(); });
+  onSeg('#viewPlate', (v) => { S.viewPlate = +v; save(); requestRender(); });
   onSeg('#dragMode', (v) => { S.dragMode = v; ov.classList.toggle('moving', v === 'move'); save(); drawOverlay(); });
-  onSeg('#outBg', (v) => { S.outBg = v; save(); });
+  onSeg('#outBg', (v) => { S.outBg = v; save(); updateTiles(); renderPlates(); outNote(); });
+  function outNote() {
+    $('#outNote').textContent = S.outBg === 'transparent'
+      ? '合成圖、每張色版、色票 PNG 都是透明背景；色版只有上墨的像素。'
+      : S.outBg === 'white' ? '合成圖與色版以白色為底。' : '合成圖以預覽背景色為底，色版為白底。';
+  }
+
+  /* ---- right pane: one settings panel at a time, tiles show the current values */
+  onSeg('#tiles', (v) => setPanel(v));
+  function setPanel(v) {
+    S.panel = v;
+    setSeg('#tiles', v);
+    $$('.rscroll .panel').forEach((p) => { p.hidden = p.dataset.p !== v; });
+    $('.rscroll').scrollTop = 0;
+    try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ }
+    if (v === 'plates') thumbsSoon();
+  }
+  const SHAPE_NAME = { dot: '圓點', line: '線網', noise: '雜訊', scratch: '刮網' };
+  function updateTiles() {
+    const t = (v, text) => { const el = $(`#tiles button[data-v="${v}"] span`); if (el) el.textContent = text; };
+    t('img', tone ? `${S.convMode === 'smooth' ? '平滑' : '色塊'}${S.blur > 0 ? ' · 模糊 ' + S.blur : ''}` : '未匯入');
+    t('line', lineImg ? `${L[Math.min(S.lineInk, S.k - 1)]} 色實印` : '未匯入');
+    const sc = activeScreens();
+    const same = sc.every((x) => x.lpi === sc[0].lpi && x.shape === sc[0].shape);
+    t('screen', same ? `${round(sc[0].lpi, 1)} lpi · ${SHAPE_NAME[sc[0].shape]}` : '各版不同');
+    const pr = PRESETS.find((q) => q.id === S.sizePreset && q.id !== 'rot');
+    t('layout', pr && pr.id !== 'src' ? pr.label : `${round(S.outWmm, 0)}×${round(S.outHmm, 0)} mm`);
+    const n = plates.slice(0, S.k).filter(Boolean).length;
+    t('plates', `${S.k} 版${n ? ` · ${n} 替換` : ''}`);
+    t('out', S.outBg === 'transparent' ? '透明 PNG' : S.outBg === 'white' ? '白底 PNG' : '同預覽');
+  }
+  $('#resetScreens').addEventListener('click', () => {
+    const shape = S.screens[0].shape;
+    S.screens = JSON.parse(JSON.stringify(DEF.screens));
+    S.screens.forEach((x) => { x.shape = shape; });
+    syncScreenUI(); dotsChanged(true);
+  });
   function syncScreenUI() {
     $('#screenInk').hidden = !(S.overprint && S.k > 1);
-    setSeg('#screenInk', S.editInk);
+    if (S.editInk >= S.k) S.editInk = -1;
+    setSeg('#screenInk', S.overprint && S.k > 1 ? S.editInk : -1);
     setSeg('#shape', curScreen().shape);
     $('#scratchBox').hidden = curScreen().shape !== 'scratch';
     updateControls(); updateInfo();
@@ -1158,11 +1394,29 @@
     if (it) loadToneFile(it.getAsFile());
   });
 
+  function restoreState(o) {
+    Object.assign(S, o);
+    S.k = clamp(S.k | 0, 1, 3);
+    selected = -1; hovered = -1;
+    if (S.editInk >= S.k) S.editInk = -1;
+    renderInks();
+    inkColoursChanged();
+    syncStatic();
+    syncSizeChips();
+    rebuildPalette();
+    drawChart(); showDetail(); updateControls(); updateInfo(); outNote();
+    if (tone || lineImg) reconvertSoon(); else requestRender();
+    if (doc) { const m = docMm(); $('#imSize').textContent = $('#imSize').textContent.replace(/[\d.]+×[\d.]+ mm/, `${round(m.w, 1)}×${round(m.h, 1)} mm`); }
+  }
+  $('#undoBtn').addEventListener('click', () => history.go(-1));
+  $('#redoBtn').addEventListener('click', () => history.go(1));
+
   function syncStatic() {
     setSeg('#printMode', S.overprint ? 'ov' : 'ex');
     setSeg('#swatchMode', S.swatchMode); setSeg('#applyMode', S.applyMode); setSeg('#unit', S.unit);
     setSeg('#viewMode', S.viewMode); setSeg('#dragMode', S.dragMode); setSeg('#outBg', S.outBg);
     setSeg('#convMode', S.convMode);
+    setSeg('#viewPlate', S.viewPlate); $('#viewPlate').hidden = S.viewMode !== 'plate';
     ov.classList.toggle('moving', S.dragMode === 'move');
     $('#previewBg').value = S.previewBg;
     syncScreenUI();
@@ -1189,5 +1443,8 @@
   updateInfo();
   updateControls();
   showDetail();
+  outNote();
+  setPanel(S.panel || 'img');
   setStage(S.stage === 'image' ? 'image' : 'chart');
+  history.commit();
 })();
