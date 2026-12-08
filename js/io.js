@@ -3,21 +3,43 @@
   'use strict';
   const TC = (window.TC = window.TC || {});
 
-  /* Toast message (alert() is blocked inside sandboxed viewers). */
-  TC.notify = function (msg, ms, action) {
+  /*
+   * Toast message (alert() is blocked inside sandboxed viewers).
+   * anchor: show it right under that element instead of at the bottom of the screen.
+   * action {label, fn}: a timed choice; a bar under the message shrinks from right to left until it is gone.
+   */
+  let toastAnchor = null;
+  function placeToast(el) {
+    if (!toastAnchor || !toastAnchor.isConnected) return;
+    const r = toastAnchor.getBoundingClientRect();
+    const w = Math.max(r.width, 220), left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left));
+    el.style.left = left + 'px'; el.style.top = r.bottom + 6 + 'px'; el.style.width = w + 'px';
+  }
+  window.addEventListener('scroll', () => { const el = document.getElementById('toast'); if (el && toastAnchor) placeToast(el); }, true);
+  window.addEventListener('resize', () => { const el = document.getElementById('toast'); if (el && toastAnchor) placeToast(el); });
+  TC.notify = function (msg, ms, action, anchor) {
     let el = document.getElementById('toast');
     if (!el) { el = document.createElement('div'); el.id = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
-    el.textContent = msg;
+    const time = ms || (action ? 7000 : 3500);
+    el.innerHTML = '<div class="row"><span class="msg"></span></div>';
+    el.querySelector('.msg').textContent = msg;
     if (action) {
       const b = document.createElement('button');
       b.type = 'button'; b.textContent = action.label;
       b.addEventListener('click', () => { el.classList.remove('show'); action.fn(); });
-      el.appendChild(b);
+      el.firstChild.appendChild(b);
+      const cd = document.createElement('div');
+      cd.className = 'cd';
+      el.appendChild(cd);
+      requestAnimationFrame(() => requestAnimationFrame(() => { cd.style.transition = `transform ${time}ms linear`; cd.style.transform = 'scaleX(0)'; }));
     }
+    toastAnchor = anchor || null;
     el.classList.toggle('act', !!action);
+    el.classList.toggle('anch', !!anchor);
+    if (anchor) placeToast(el); else { el.style.left = ''; el.style.top = ''; el.style.width = ''; }
     el.classList.add('show');
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove('show'), ms || (action ? 9000 : 4000));
+    el._t = setTimeout(() => el.classList.remove('show'), time);
   };
 
   const CRC_TABLE = (() => {
@@ -142,19 +164,24 @@
     return new Blob([buf], { type: 'application/octet-stream' });
   };
 
-  /** One-image swatch sheet: the chart in flat colours (exact, no antialiasing) plus corner labels. */
-  TC.renderSwatchSheet = function (pal) {
+  /**
+   * The chart in flat colours (exact, no antialiasing) with corner labels, transparent around it.
+   * opt.max: fit within max x max px (no footer).
+   */
+  TC.renderSwatchSheet = function (pal, opt) {
+    opt = opt || {};
     const model = TC.chartModel(pal);
-    const pad = 64, foot = 34;
+    const max = opt.max || 0;
+    const pad = max ? 34 : 64, foot = max ? 0 : 34;
     let fit, w, h;
     if (model.type === 'strip') {
-      w = Math.max(640, (pal.N + 1) * 56 + pad * 2); h = 120 + pad * 2;
+      w = max ? max : Math.max(640, (pal.N + 1) * 56 + pad * 2); h = (max ? 80 : 120) + pad * 2;
       fit = TC.chartFit(model, w, h, pad);
     } else {
-      const Rc = TC.chartRcFor(model, 5);
       const probe = TC.chartFit(model, 1000, 1000, 0);
-      const sc = Rc / probe.Rc;
+      const sc = max ? Math.min((max - pad * 2) / probe.W, (max - pad * 2) / probe.H) : TC.chartRcFor(model, 5) / probe.Rc;
       w = Math.ceil(probe.W * sc + pad * 2); h = Math.ceil(probe.H * sc + pad * 2);
+      if (max) { w = Math.min(max, w); h = Math.min(max, h); }
       fit = TC.chartFit(model, w, h, pad);
     }
     const cv = document.createElement('canvas');
@@ -163,23 +190,48 @@
     const id = ctx.createImageData(w, h);
     TC.chartPaint(model, fit, id, (e) => pal.entries[e].rgb, [0, 0, 0, 0]); // transparent around the chart
     ctx.putImageData(id, 0, 0);
-    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.font = `600 ${max ? 13 : 15}px system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     for (const c of model.corners) {
-      const p = TC.chartCorner(model, fit, c, 34);
+      const p = TC.chartCorner(model, fit, c, max ? 22 : 34);
       ctx.fillStyle = '#808080'; // readable on light and dark canvases
       ctx.fillText(c.label + ' 100%', p.x, p.y);
     }
-    ctx.font = '12px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#808080';
-    ctx.fillText(`Screentoner · ${pal.overprint ? '疊印' : '不疊印'} · ${pal.k} 色 ${pal.inks.join(' ')} · 紙 ${pal.paper} · 每色 ${pal.N} 格 · 網點擴大 ${pal.gain} · ${pal.entries.length} 色`, 14, h + foot / 2);
+    if (foot) {
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#808080';
+      ctx.fillText(`Screentoner · ${pal.overprint ? '疊印' : '不疊印'} · ${pal.k} 色 ${pal.inks.join(' ')} · 紙 ${pal.paper} · 每色 ${pal.N} 格 · 網點擴大 ${pal.gain} · ${pal.entries.length} 色`, 14, h + foot / 2);
+    }
     return cv;
+  };
+
+  /** Every palette colour as one square, in palette order, within max x max px, transparent elsewhere. */
+  TC.renderSwatchGrid = function (pal, max) {
+    max = max || 500;
+    const n = pal.entries.length, cols = Math.ceil(Math.sqrt(n)), cell = Math.max(1, Math.min(48, Math.floor(max / cols)));
+    const rows = Math.ceil(n / cols);
+    const cv = document.createElement('canvas');
+    cv.width = cols * cell; cv.height = rows * cell;
+    const ctx = cv.getContext('2d');
+    pal.entries.forEach((e, i) => { ctx.fillStyle = e.hex; ctx.fillRect((i % cols) * cell, Math.floor(i / cols) * cell, cell, cell); });
+    return cv;
+  };
+
+  /** Put a canvas on the clipboard as PNG; false when the browser does not allow it. */
+  TC.copyCanvas = async function (canvas) {
+    if (!navigator.clipboard || !navigator.clipboard.write || !window.ClipboardItem) return false;
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': TC.canvasPng(canvas) })]);
+      return true;
+    } catch (e) {
+      try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': await TC.canvasPng(canvas) })]); return true; } catch (e2) { return false; }
+    }
   };
 
   /* ---- PSD (ag-psd, loaded on demand) ---- */
   let agPsdReady = null;
-  function loadAgPsd() {
+  const loadAgPsd = (TC.loadAgPsd = function () {
     if (window.agPsd) return Promise.resolve();
     if (agPsdReady) return agPsdReady;
     agPsdReady = new Promise((res, rej) => {
@@ -191,7 +243,108 @@
       document.head.appendChild(sc);
     });
     return agPsdReady;
+  });
+  /* ---- PSD writer (no library): RGB 8-bit, PackBits-compressed layers and composite ---- */
+  /** PackBits one row of bytes into out (array of numbers is too slow: write into a reusable buffer). */
+  function packBits(src, n, buf) {
+    let o = 0, i = 0;
+    while (i < n) {
+      let j = i + 1;
+      while (j < n && j - i < 128 && src[j] === src[i]) j++;
+      if (j - i >= 3) { buf[o++] = 257 - (j - i); buf[o++] = src[i]; i = j; continue; }
+      // literal run until the next run of 3
+      j = i;
+      while (j < n && j - i < 128 && !(j + 2 < n && src[j] === src[j + 1] && src[j] === src[j + 2])) j++;
+      buf[o++] = j - i - 1;
+      for (let k = i; k < j; k++) buf[o++] = src[k];
+      i = j;
+    }
+    return o;
   }
+  /**
+   * Compress the channels of a canvas, band by band. fill [r,g,b]: write the colour channels as that constant colour
+   * (only alpha comes from the canvas). Returns {channels: [{id, parts: Uint8Array[], len}]} with RLE row counts first.
+   */
+  async function rleChannels(canvas, ids, fill, onRow) {
+    const W = canvas.width, H = canvas.height, ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const row = new Uint8Array(W), buf = new Uint8Array(W + Math.ceil(W / 128) + 8);
+    const chans = ids.map((id) => ({ id, counts: new Uint8Array(H * 2), parts: [], len: 0 }));
+    const constRow = {};
+    const band = Math.max(1, Math.floor(2e6 / W));
+    for (let y0 = 0; y0 < H; y0 += band) {
+      const bh = Math.min(band, H - y0);
+      const needPix = ids.some((id) => id === -1 || !fill);
+      const d = needPix ? ctx.getImageData(0, y0, W, bh).data : null;
+      for (let y = 0; y < bh; y++) {
+        for (const ch of chans) {
+          let bytes;
+          if (fill && ch.id >= 0) {
+            if (!constRow[ch.id]) { row.fill(fill[ch.id]); const n = packBits(row, W, buf); constRow[ch.id] = buf.slice(0, n); }
+            bytes = constRow[ch.id];
+          } else {
+            const off = ch.id === -1 ? 3 : ch.id, base = y * W * 4;
+            for (let x = 0; x < W; x++) row[x] = d[base + x * 4 + off];
+            const n = packBits(row, W, buf);
+            bytes = buf.slice(0, n);
+          }
+          const yy = y0 + y;
+          ch.counts[yy * 2] = bytes.length >> 8; ch.counts[yy * 2 + 1] = bytes.length & 255;
+          ch.parts.push(bytes); ch.len += bytes.length;
+        }
+      }
+      if (onRow) await onRow((y0 + bh) / H);
+    }
+    return chans;
+  }
+  const be = { u8: (v) => new Uint8Array([v & 255]), u16: (v) => new Uint8Array([(v >> 8) & 255, v & 255]), u32: (v) => new Uint8Array([(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255]) };
+  const ascii = (t) => new Uint8Array(Array.from(t, (c) => c.charCodeAt(0) & 127));
+  const size = (parts) => parts.reduce((a, p) => a + p.length, 0);
+  /**
+   * Write a layered PSD. layers: [{name, canvas, fill [r,g,b]?, blendMode 'normal'|'multiply'}] bottom first.
+   * composite: an RGB canvas for programs that only read the flattened image. dpi sets the resolution.
+   */
+  TC.writePsd = async function (W, H, layers, dpi, composite, onP) {
+    const out = [];
+    out.push(ascii('8BPS'), be.u16(1), new Uint8Array(6), be.u16(3), be.u32(H), be.u32(W), be.u16(8), be.u16(3));
+    out.push(be.u32(0)); // colour mode data
+    // image resources: resolution
+    const fixed = Math.round(dpi * 65536);
+    const resData = [be.u32(fixed), be.u16(1), be.u16(1), be.u32(fixed), be.u16(1), be.u16(1)];
+    const res = [ascii('8BIM'), be.u16(0x03ed), be.u16(0), be.u32(16)].concat(resData);
+    out.push(be.u32(size(res)), ...res);
+    // layers
+    const recs = [], data = [];
+    for (let li = 0; li < layers.length; li++) {
+      const l = layers[li];
+      const chans = await rleChannels(l.canvas, [-1, 0, 1, 2], l.fill, onP ? (f) => onP((li + f) / (layers.length + 1)) : null);
+      const rec = [be.u32(0), be.u32(0), be.u32(H), be.u32(W), be.u16(4)];
+      for (const ch of chans) rec.push(be.u16(ch.id & 0xffff), be.u32(2 + H * 2 + ch.len));
+      rec.push(ascii('8BIM'), ascii(l.blendMode === 'multiply' ? 'mul ' : 'norm'), be.u8(255), be.u8(0), be.u8(0), be.u8(0));
+      // extra data: no mask, no blending ranges, pascal name (padded to 4), unicode name
+      const asciiName = ascii((l.name || 'Layer').replace(/[^\x20-\x7e]/g, '').slice(0, 31) || 'Layer');
+      let pn = 1 + asciiName.length; const pad = (4 - (pn % 4)) % 4;
+      const name = [be.u8(asciiName.length), asciiName, new Uint8Array(pad)];
+      const u = l.name || 'Layer', ub = new Uint8Array(4 + u.length * 2 + (u.length % 2 ? 2 : 0));
+      ub[0] = (u.length >>> 24) & 255; ub[1] = (u.length >>> 16) & 255; ub[2] = (u.length >>> 8) & 255; ub[3] = u.length & 255;
+      for (let i = 0; i < u.length; i++) { const c = u.charCodeAt(i); ub[4 + i * 2] = c >> 8; ub[5 + i * 2] = c & 255; }
+      const luni = [ascii('8BIM'), ascii('luni'), be.u32(ub.length), ub];
+      const extra = [be.u32(0), be.u32(0)].concat(name, luni);
+      rec.push(be.u32(size(extra)), ...extra);
+      recs.push(...rec);
+      for (const ch of chans) data.push(be.u16(1), ch.counts, ...ch.parts);
+    }
+    const info = [be.u16(layers.length)].concat(recs, data);
+    if (size(info) % 2) info.push(new Uint8Array(1));
+    const lmi = [be.u32(size(info))].concat(info, [be.u32(0)]);
+    out.push(be.u32(size(lmi)), ...lmi);
+    // composite (RGB)
+    const comp = await rleChannels(composite, [0, 1, 2], null, onP ? (f) => onP((layers.length + f) / (layers.length + 1)) : null);
+    out.push(be.u16(1));
+    for (const ch of comp) out.push(ch.counts);
+    for (const ch of comp) out.push(...ch.parts);
+    return new Blob(out, { type: 'image/vnd.adobe.photoshop' });
+  };
+
   /**
    * Read a PSD into its flat list of drawable layers (groups flattened, with their path).
    * Each layer: {name, path, hidden, opacity, left, top, imageData}. Plus the document size.
