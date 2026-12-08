@@ -13,16 +13,21 @@
     editInk: -1, stage: 'chart', swatchMode: 'flat', panel: 'img', viewPlate: 0,
     dpi: 600, applyMode: 'cell',
     convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, blur: 0, lineInk: 0, lineTh: 50,
-    srcDpi: 350, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', scale: 100, offXmm: 0, offYmm: 0,
-    previewBg: '#ffffff', outBg: 'transparent', viewMode: 'dots', dragMode: 'pan',
+    srcDpi: 600, sampleV: 2, sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', scale: 100, offXmm: 0, offYmm: 0,
+    previewBg: '#ffffff', outBg: 'transparent', viewMode: 'dots',
   };
   const S = JSON.parse(JSON.stringify(DEF));
   try {
     const cur = localStorage.getItem(STORE);
-    if (cur) Object.assign(S, JSON.parse(cur));
+    if (cur) {
+      const o = JSON.parse(cur);
+      // the image dpi used to set the print size; now it is a sampling density, so start from the new default
+      if (o.sampleV !== 2) { delete o.srcDpi; o.sampleV = 2; }
+      Object.assign(S, o);
+    }
     else { // carry over settings from the previous version, with the new screen and output defaults
       const old = JSON.parse(localStorage.getItem('screentoner.v3') || '{}');
-      delete old.screens; delete old.outBg; delete old.editInk;
+      delete old.screens; delete old.outBg; delete old.editInk; delete old.srcDpi;
       Object.assign(S, old);
     }
   } catch (e) { /* storage unavailable */ }
@@ -33,7 +38,7 @@
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ } history.commit(); };
 
   /* ---- undo / redo of settings (Ctrl+Z, Ctrl+Shift+Z). Images and imported plates are not part of it. */
-  const VIEW_KEYS = ['stage', 'swatchMode', 'panel', 'viewMode', 'viewPlate', 'dragMode', 'editInk', 'unit'];
+  const VIEW_KEYS = ['stage', 'swatchMode', 'panel', 'viewMode', 'viewPlate', 'editInk', 'unit'];
   const snap = () => { const o = JSON.parse(JSON.stringify(S)); VIEW_KEYS.forEach((k) => delete o[k]); return JSON.stringify(o); };
   const history = {
     stack: [], pos: -1, t: 0, restoring: false,
@@ -500,13 +505,6 @@
     ctx.lineWidth = d;
     ctx.strokeStyle = 'rgba(255,255,255,.18)';
     ctx.strokeRect(Math.round(view.panX) - 0.5 * d, Math.round(view.panY) - 0.5 * d, Math.round(W * z) + d, Math.round(H * z) + d);
-    if (doc && (S.dragMode === 'move' || (dragging && dragging.move))) {
-      const s = srcScale();
-      ctx.setLineDash([6 * d, 4 * d]);
-      ctx.strokeStyle = '#ff5a1f';
-      ctx.strokeRect(view.panX + mmToPx(S.offXmm) * z, view.panY + mmToPx(S.offYmm) * z, doc.w * s * z, doc.h * s * z);
-      ctx.setLineDash([]);
-    }
   }
 
   function requestRender() {
@@ -606,15 +604,14 @@
   ov.addEventListener('pointerdown', (ev) => {
     if (!canExport()) return;
     ov.setPointerCapture(ev.pointerId);
-    dragging = { x: ev.clientX, y: ev.clientY, move: !!doc && S.dragMode === 'move' && !spaceDown };
+    dragging = { x: ev.clientX, y: ev.clientY };
     ov.classList.add('grabbing');
   });
   ov.addEventListener('pointermove', (ev) => {
     if (dragging) {
       const dx = (ev.clientX - dragging.x) * dpr(), dy = (ev.clientY - dragging.y) * dpr();
       dragging.x = ev.clientX; dragging.y = ev.clientY;
-      if (dragging.move) { S.offXmm += pxToMm(dx / view.zoom); S.offYmm += pxToMm(dy / view.zoom); leaveSrc(); updateControls(); }
-      else { view.panX += dx; view.panY += dy; }
+      view.panX += dx; view.panY += dy;
       requestRender();
       return;
     }
@@ -790,8 +787,8 @@
     const had = doc;
     doc = docFromSources();
     if (doc && (resetLayout || !had || had.w !== doc.w || had.h !== doc.h)) {
-      if (S.sizePreset === 'src') applySizePreset('src', true);
-      else fitImage(false);
+      if (PRESETS.some((q) => q.id === S.sizePreset)) applySizePreset(S.sizePreset, true);
+      else fillImage('outWmm');
     }
     await reconvertNow();
     updateSourceUI(); syncSizeChips(); updateControls(); updateInfo(); save();
@@ -818,8 +815,6 @@
   function applyResample() {
     if (!toneBlur) { toneSrc = null; sampledAt = ''; return; }
     let r = sampleRatio();
-    // block mode keeps exact palette colours: never blend neighbours when enlarging
-    if (S.convMode === 'block' && r > 1) r = 1;
     const cap = Math.sqrt(24e6 / (toneBlur.w * toneBlur.h));
     if (r > cap) r = cap;
     const rw = Math.max(1, Math.round(toneBlur.w * r)), rh = Math.max(1, Math.round(toneBlur.h * r));
@@ -1033,7 +1028,6 @@
   const PRESETS = [
     { id: 'src', label: '同原圖' }, { id: 'A4', label: 'A4', s: [210, 297] }, { id: 'B4', label: 'B4', s: [257, 364] },
     { id: 'A5', label: 'A5', s: [148, 210] }, { id: 'B5', label: 'B5', s: [182, 257] }, { id: 'post', label: '明信片', s: [100, 148] },
-    { id: 'rot', label: '⟲ 直/橫' },
   ];
   function renderSizeChips() {
     const box = $('#sizeChips');
@@ -1041,46 +1035,37 @@
     for (const p of PRESETS) {
       const b = document.createElement('button');
       b.type = 'button'; b.textContent = p.label; b.dataset.id = p.id;
-      b.addEventListener('click', () => {
-        if (p.id === 'rot') {
-          [S.outWmm, S.outHmm] = [S.outHmm, S.outWmm];
-          if (S.sizePreset === 'src') S.sizePreset = 'custom';
-          if (doc) fitImage(false);
-          layoutChanged(true); fitView();
-        } else applySizePreset(p.id);
-      });
+      if (p.s) b.title = `整張圖等比例縮進 ${p.s[0]}×${p.s[1]} mm（自動配合直橫）`;
+      else b.title = `原圖像素以 ${REF_DPI} dpi 印出的大小`;
+      b.addEventListener('click', () => applySizePreset(p.id));
       box.appendChild(b);
     }
     syncSizeChips();
   }
   function syncSizeChips() { $$('#sizeChips button').forEach((b) => b.classList.toggle('on', b.dataset.id === S.sizePreset)); }
+  /** Printed size of the whole image at 100 % (its pixels at REF_DPI). */
+  const natMm = () => ({ w: (doc.w / REF_DPI) * 25.4, h: (doc.h / REF_DPI) * 25.4 });
+  /** Keep the output at the image's proportions with the image filling it: key is the side that was set. */
+  function fillImage(key) {
+    if (!doc) return;
+    const n = natMm(), ar = doc.h / doc.w;
+    if (key === 'outHmm') S.outWmm = S.outHmm / ar; else S.outHmm = S.outWmm * ar;
+    S.scale = (S.outWmm / n.w) * 100;
+    S.offXmm = 0; S.offYmm = 0;
+  }
   function applySizePreset(id, quiet) {
     S.sizePreset = id;
     const p = PRESETS.find((q) => q.id === id);
-    if (id === 'src') {
-      if (doc) { S.scale = 100; S.offXmm = 0; S.offYmm = 0; S.outWmm = (doc.w / REF_DPI) * 25.4; S.outHmm = (doc.h / REF_DPI) * 25.4; }
-    } else if (p && p.s) {
-      let [w, h] = p.s;
-      if (S.outWmm > S.outHmm) [w, h] = [h, w];
-      S.outWmm = w; S.outHmm = h;
-      if (doc) fitImage(false);
-    }
+    if (doc) {
+      if (p && p.s) { // fit the whole image inside the paper, turned to match the image
+        let [w, h] = p.s;
+        if ((doc.w > doc.h) !== (w > h)) [w, h] = [h, w];
+        S.outWmm = Math.min(w, h * (doc.w / doc.h));
+      } else S.outWmm = natMm().w;
+      fillImage('outWmm');
+    } else if (p && p.s) { S.outWmm = p.s[0]; S.outHmm = p.s[1]; }
     if (!quiet) { layoutChanged(true); fitView(); }
   }
-  function fitImage(fill) {
-    if (!doc) return;
-    const sw = mmToPx((doc.w / REF_DPI) * 25.4), sh = mmToPx((doc.h / REF_DPI) * 25.4);
-    const { W, H } = outPx();
-    S.scale = round((fill ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh)) * 100, 3);
-    centerImage();
-  }
-  function centerImage() {
-    if (!doc) return;
-    const m = docMm();
-    S.offXmm = (S.outWmm - m.w) / 2;
-    S.offYmm = (S.outHmm - m.h) / 2;
-  }
-  const leaveSrc = () => { if (S.sizePreset === 'src') { S.sizePreset = 'custom'; syncSizeChips(); } };
   const renderSoon = debounce(() => requestRender(), 30);
   function layoutChanged(final) {
     syncSizeChips(); updateControls(); updateInfo();
@@ -1274,22 +1259,14 @@
 
   const sizeCtl = (host, label, key) => numCtl({ host, label, min: 10, max: 1000, log: true, hardMin: 1, hardMax: 5000,
     unit: () => S.unit, digits: unitDigits, toDisp: unitTo, fromDisp: unitFrom,
-    get: () => S[key], set: (v, fin) => { S[key] = v; S.sizePreset = 'custom'; layoutChanged(fin); if (fin) fitView(); } });
+    get: () => S[key], set: (v, fin) => { S[key] = v; S.sizePreset = 'custom'; fillImage(key); layoutChanged(fin); if (fin) fitView(); } });
   sizeCtl($('#ctlW'), '寬', 'outWmm');
   sizeCtl($('#ctlH'), '高', 'outHmm');
 
   numCtl({ host: $('#ctlSrcDpi'), label: '圖片解析度', min: 36, max: () => S.dpi, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 10, hardMax: () => S.dpi,
-    title: '圖片印在紙上每英吋幾個像素。越高越細緻、越低越像素化；尺寸不變。超過線數約 2 倍後差別就不大，最高等於輸出解析度。',
-    presets: [150, 300, 600].map((v) => ({ label: String(v), v })),
+    title: '圖片印在紙上每英吋幾個像素，尺寸不變。越高像素越多、越平滑；高於原圖時平滑放大。最高等於輸出解析度。',
+    presets: [150, 300, 600, 1200].map((v) => ({ label: String(v), v })),
     get: () => Math.min(S.srcDpi, S.dpi), set: (v, fin) => { S.srcDpi = v; layoutChanged(fin); } });
-  numCtl({ host: $('#ctlScale'), label: '縮放', min: 5, max: 800, step: 0.1, log: true, digits: 1, unit: '%', hardMin: 0.1, hardMax: 10000,
-    get: () => S.scale, set: (v, fin) => { S.scale = v; leaveSrc(); layoutChanged(fin); } });
-  const offRange = (key, dim) => () => Math.max(S[key], doc ? docMm()[dim] : 0);
-  numCtl({ host: $('#ctlX'), label: '左右', min: () => -offRange('outWmm', 'w')(), max: offRange('outWmm', 'w'), digits: 1, unit: 'mm', hardMin: -1e5, hardMax: 1e5,
-    get: () => S.offXmm, set: (v, fin) => { S.offXmm = v; leaveSrc(); layoutChanged(fin); } });
-  numCtl({ host: $('#ctlY'), label: '上下', min: () => -offRange('outHmm', 'h')(), max: offRange('outHmm', 'h'), digits: 1, unit: 'mm', hardMin: -1e5, hardMax: 1e5,
-    get: () => S.offYmm, set: (v, fin) => { S.offYmm = v; leaveSrc(); layoutChanged(fin); } });
-
   /* ------------------------------------------------------ wiring */
   onSeg('#stageTab', setStage);
   onSeg('#printMode', (v) => { S.overprint = v === 'ov'; selected = -1; syncScreenUI(); paletteChanged(true); dotsChanged(true); });
@@ -1302,7 +1279,6 @@
   onSeg('#unit', (v) => { S.unit = v; save(); updateControls(); });
   onSeg('#viewMode', (v) => { S.viewMode = v; $('#viewPlate').hidden = v !== 'plate'; save(); requestRender(); });
   onSeg('#viewPlate', (v) => { S.viewPlate = +v; save(); requestRender(); });
-  onSeg('#dragMode', (v) => { S.dragMode = v; ov.classList.toggle('moving', v === 'move'); save(); drawOverlay(); });
   onSeg('#outBg', (v) => { S.outBg = v; save(); updateTiles(); renderPlates(); outNote(); });
   function outNote() {
     $('#outNote').textContent = S.outBg === 'transparent'
@@ -1350,16 +1326,6 @@
   }
   $('#previewBg').addEventListener('input', (e) => { S.previewBg = e.target.value; save(); renderSoon(); });
   $('#bgFromPaper').addEventListener('click', () => { S.previewBg = S.paper; $('#previewBg').value = S.paper; save(); requestRender(); });
-  $('#fitImg').addEventListener('click', () => { fitImage(false); leaveSrc(); layoutChanged(true); });
-  $('#fillImg').addEventListener('click', () => { fitImage(true); leaveSrc(); layoutChanged(true); });
-  $('#centerImg').addEventListener('click', () => { centerImage(); leaveSrc(); layoutChanged(true); });
-  $('#resetImg').addEventListener('click', () => { S.scale = 100; centerImage(); leaveSrc(); layoutChanged(true); });
-  $('#cropToImg').addEventListener('click', () => {
-    if (!doc) return;
-    const m = docMm();
-    S.outWmm = m.w; S.outHmm = m.h; S.offXmm = 0; S.offYmm = 0; S.sizePreset = 'custom';
-    layoutChanged(true); fitView();
-  });
   $('#exportPNG').addEventListener('click', exportHalftone);
   $('#exportZip').addEventListener('click', exportZip);
   $('#zoomIn').addEventListener('click', () => setZoom(view.zoom * 1.5));
@@ -1444,10 +1410,9 @@
   function syncStatic() {
     setSeg('#printMode', S.overprint ? 'ov' : 'ex');
     setSeg('#swatchMode', S.swatchMode); setSeg('#applyMode', S.applyMode); setSeg('#unit', S.unit);
-    setSeg('#viewMode', S.viewMode); setSeg('#dragMode', S.dragMode); setSeg('#outBg', S.outBg);
+    setSeg('#viewMode', S.viewMode); setSeg('#outBg', S.outBg);
     setSeg('#convMode', S.convMode);
     setSeg('#viewPlate', S.viewPlate); $('#viewPlate').hidden = S.viewMode !== 'plate';
-    ov.classList.toggle('moving', S.dragMode === 'move');
     $('#previewBg').value = S.previewBg;
     syncScreenUI();
   }
