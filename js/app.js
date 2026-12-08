@@ -88,8 +88,12 @@
   const mmToPx = (mm) => (mm / 25.4) * S.dpi;
   const pxToMm = (px) => (px / S.dpi) * 25.4;
   const outPx = () => ({ W: Math.max(1, Math.round(mmToPx(S.outWmm))), H: Math.max(1, Math.round(mmToPx(S.outHmm))) });
-  const srcScale = () => (S.dpi / S.srcDpi) * (S.scale / 100);
-  const docMm = () => (doc ? { w: (doc.w / S.srcDpi) * 25.4 * (S.scale / 100), h: (doc.h / S.srcDpi) * 25.4 * (S.scale / 100) } : null);
+  /** Printed size of the image at 100 %: its pixels at this density. The image dpi setting only resamples. */
+  const REF_DPI = 350;
+  const srcScale = () => (S.dpi / REF_DPI) * (S.scale / 100);
+  const docMm = () => (doc ? { w: (doc.w / REF_DPI) * 25.4 * (S.scale / 100), h: (doc.h / REF_DPI) * 25.4 * (S.scale / 100) } : null);
+  /** Image pixels per printed pixel of the original after resampling to the image dpi (never above the output dpi). */
+  const sampleRatio = () => (Math.min(S.srcDpi, S.dpi) / REF_DPI) * (S.scale / 100);
   const dpr = () => window.devicePixelRatio || 1;
   const anyPlate = () => plates.slice(0, S.k).some(Boolean);
   const canExport = () => !!doc || anyPlate();
@@ -804,9 +808,33 @@
     lineMask = lineImg ? TC.lineMask(lineImg.data, S.lineTh) : null;
     updateSourceUI();
   }
+  let toneBlur = null, sampledAt = '';
   function applyBlur() {
-    toneSrc = toneBase && S.blur > 0 ? TC.blurPlanes(toneBase, S.blur, pal.overprint) : toneBase;
+    toneBlur = toneBase && S.blur > 0 ? TC.blurPlanes(toneBase, S.blur, pal.overprint) : toneBase;
+    sampledAt = '';
+    applyResample();
   }
+  /** Resample the separated image so it carries S.srcDpi pixels per inch on paper. */
+  function applyResample() {
+    if (!toneBlur) { toneSrc = null; sampledAt = ''; return; }
+    let r = sampleRatio();
+    // block mode keeps exact palette colours: never blend neighbours when enlarging
+    if (S.convMode === 'block' && r > 1) r = 1;
+    const cap = Math.sqrt(24e6 / (toneBlur.w * toneBlur.h));
+    if (r > cap) r = cap;
+    const rw = Math.max(1, Math.round(toneBlur.w * r)), rh = Math.max(1, Math.round(toneBlur.h * r));
+    const key = rw + 'x' + rh;
+    if (key === sampledAt && toneSrc) return;
+    sampledAt = key;
+    toneSrc = Math.abs(rw - toneBlur.w) <= 1 && Math.abs(rh - toneBlur.h) <= 1 ? toneBlur : TC.resamplePlanes(toneBlur, rw, rh, pal.overprint);
+  }
+  const resampleSoon = debounce(async () => {
+    if (!toneBlur) return;
+    const before = sampledAt;
+    if (toneBlur.w * toneBlur.h > 4e6) await busy('重新取樣中…');
+    applyResample();
+    if (sampledAt !== before) { requestRender(); thumbsSoon(); }
+  }, 200);
   const blurChanged = debounce(async () => {
     if (!toneBase) { save(); return; }
     if (toneBase.w * toneBase.h > 2e6) await busy('模糊中…');
@@ -1030,7 +1058,7 @@
     S.sizePreset = id;
     const p = PRESETS.find((q) => q.id === id);
     if (id === 'src') {
-      if (doc) { S.scale = 100; S.offXmm = 0; S.offYmm = 0; S.outWmm = (doc.w / S.srcDpi) * 25.4; S.outHmm = (doc.h / S.srcDpi) * 25.4; }
+      if (doc) { S.scale = 100; S.offXmm = 0; S.offYmm = 0; S.outWmm = (doc.w / REF_DPI) * 25.4; S.outHmm = (doc.h / REF_DPI) * 25.4; }
     } else if (p && p.s) {
       let [w, h] = p.s;
       if (S.outWmm > S.outHmm) [w, h] = [h, w];
@@ -1041,7 +1069,7 @@
   }
   function fitImage(fill) {
     if (!doc) return;
-    const sw = mmToPx((doc.w / S.srcDpi) * 25.4), sh = mmToPx((doc.h / S.srcDpi) * 25.4);
+    const sw = mmToPx((doc.w / REF_DPI) * 25.4), sh = mmToPx((doc.h / REF_DPI) * 25.4);
     const { W, H } = outPx();
     S.scale = round((fill ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh)) * 100, 3);
     centerImage();
@@ -1056,6 +1084,7 @@
   const renderSoon = debounce(() => requestRender(), 30);
   function layoutChanged(final) {
     syncSizeChips(); updateControls(); updateInfo();
+    if (final) resampleSoon();
     if (doc) { const m = docMm(); $('#imSize').textContent = $('#imSize').textContent.replace(/[\d.]+×[\d.]+ mm/, `${round(m.w, 1)}×${round(m.h, 1)} mm`); }
     if (final) { save(); renderPlates(); requestRender(); } else renderSoon();
   }
@@ -1249,9 +1278,10 @@
   sizeCtl($('#ctlW'), '寬', 'outWmm');
   sizeCtl($('#ctlH'), '高', 'outHmm');
 
-  numCtl({ host: $('#ctlSrcDpi'), label: '原圖解析度', min: 72, max: 1200, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 10, hardMax: 4800,
-    presets: [300, 350, 600].map((v) => ({ label: String(v), v })),
-    get: () => S.srcDpi, set: (v, fin) => { S.srcDpi = v; if (S.sizePreset === 'src') applySizePreset('src', true); layoutChanged(fin); if (fin && S.sizePreset === 'src') fitView(); } });
+  numCtl({ host: $('#ctlSrcDpi'), label: '圖片解析度', min: 36, max: () => S.dpi, step: 1, log: true, digits: 0, unit: 'dpi', hardMin: 10, hardMax: () => S.dpi,
+    title: '圖片印在紙上每英吋幾個像素。越高越細緻、越低越像素化；尺寸不變。超過線數約 2 倍後差別就不大，最高等於輸出解析度。',
+    presets: [150, 300, 600].map((v) => ({ label: String(v), v })),
+    get: () => Math.min(S.srcDpi, S.dpi), set: (v, fin) => { S.srcDpi = v; layoutChanged(fin); } });
   numCtl({ host: $('#ctlScale'), label: '縮放', min: 5, max: 800, step: 0.1, log: true, digits: 1, unit: '%', hardMin: 0.1, hardMax: 10000,
     get: () => S.scale, set: (v, fin) => { S.scale = v; leaveSrc(); layoutChanged(fin); } });
   const offRange = (key, dim) => () => Math.max(S[key], doc ? docMm()[dim] : 0);

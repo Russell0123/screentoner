@@ -201,9 +201,10 @@ button.primary.alt:hover { background: rgba(255,90,31,.1); }
 .progress .bar { flex: 1; height: 4px; background: var(--line2); border-radius: 2px; overflow: hidden; position: relative; }
 .progress .bar::after { content: ""; position: absolute; inset: 0; width: var(--p, 0%); background: var(--accent); transition: width .15s; }
 
-#toast { position: fixed; left: 50%; bottom: 48px; transform: translate(-50%, 16px); background: #000; color: #fff; border: 1px solid var(--line2);
+#toast { position: fixed; left: 50%; top: 60px; transform: translate(-50%, -12px); background: #000; color: #fff; border: 1px solid var(--line2);
   padding: 10px 16px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 10; max-width: 90vw; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+#toast.act.show { pointer-events: auto; }
 
 /* ---------- narrower screens ---------- */
 @media (max-width: 1180px) {
@@ -274,5 +275,5 @@ h3.sub { margin: 16px 0 8px; font: 600 12px var(--num); color: var(--sub); lette
 .pacts { display: flex; gap: 4px; flex-wrap: wrap; }
 .pacts button { padding: 2px 7px; }
 
-#toast.act { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; }
+#toast.act { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; }
 #toast button { min-height: 28px; padding: 0 12px; background: transparent; border-color: var(--accent); color: #ff8a5c; }

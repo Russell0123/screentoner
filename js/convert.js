@@ -181,6 +181,61 @@
     return Object.assign({}, src, { Q: Q2, planes });
   };
 
+  /**
+   * Resample ink planes to rw x rh: area average when shrinking, bilinear when enlarging.
+   * Levels are raised to at least 64 so in-between values survive; exclusive sums stay within Q.
+   */
+  TC.resamplePlanes = function (src, rw, rh, overprint) {
+    const { w, h, Q } = src;
+    if (rw === w && rh === h) return src;
+    const m = Q >= 64 ? 1 : Math.ceil(64 / Q), Q2 = Q * m;
+    const sx = w / rw, sy = h / rh, n = rw * rh;
+    // per output column/row: source span (shrink) or the two neighbours and weight (enlarge)
+    const axis = (len, s, srcLen) => {
+      const a0 = new Int32Array(len), a1 = new Int32Array(len), f = new Float32Array(len);
+      for (let i = 0; i < len; i++) {
+        if (s > 1) { a0[i] = Math.floor(i * s); a1[i] = Math.max(a0[i] + 1, Math.min(srcLen, Math.floor((i + 1) * s))); }
+        else {
+          const c = Math.max(0, Math.min(srcLen - 1, (i + 0.5) * s - 0.5));
+          a0[i] = Math.floor(c); a1[i] = Math.min(srcLen - 1, a0[i] + 1); f[i] = c - a0[i];
+        }
+      }
+      return { a0, a1, f };
+    };
+    const X = axis(rw, sx, w), Y = axis(rh, sy, h);
+    const planes = src.planes.map((pl) => {
+      const out = new Uint8Array(n);
+      // horizontal pass into rows of length rw, then vertical
+      const tmp = new Float32Array(rw * h);
+      for (let y = 0; y < h; y++) {
+        const row = y * w, trow = y * rw;
+        for (let x = 0; x < rw; x++) {
+          if (sx > 1) { let s = 0; for (let i = X.a0[x]; i < X.a1[x]; i++) s += pl[row + i]; tmp[trow + x] = s / (X.a1[x] - X.a0[x]); }
+          else { const t = X.f[x]; tmp[trow + x] = pl[row + X.a0[x]] * (1 - t) + pl[row + X.a1[x]] * t; }
+        }
+      }
+      for (let y = 0; y < rh; y++) {
+        const orow = y * rw;
+        if (sy > 1) {
+          const y0 = Y.a0[y], y1 = Y.a1[y], d = 1 / (y1 - y0);
+          for (let x = 0; x < rw; x++) { let s = 0; for (let j = y0; j < y1; j++) s += tmp[j * rw + x]; out[orow + x] = Math.round(s * d * m); }
+        } else {
+          const t = Y.f[y], r0 = Y.a0[y] * rw, r1 = Y.a1[y] * rw;
+          for (let x = 0; x < rw; x++) out[orow + x] = Math.round((tmp[r0 + x] * (1 - t) + tmp[r1 + x] * t) * m);
+        }
+      }
+      return out;
+    });
+    if (!overprint && planes.length > 1) {
+      for (let i = 0; i < n; i++) {
+        let s = 0;
+        for (const pl of planes) s += pl[i];
+        while (s > Q2) { let mi = 0; for (let j = 1; j < planes.length; j++) if (planes[j][i] > planes[mi][i]) mi = j; planes[mi][i]--; s--; }
+      }
+    }
+    return Object.assign({}, src, { w: rw, h: rh, Q: Q2, planes });
+  };
+
   /** Line art: alpha (or darkness, for opaque images) above the threshold becomes a solid line. */
   TC.lineMask = function (imageData, threshold) {
     const { width: w, height: h, data } = imageData;
