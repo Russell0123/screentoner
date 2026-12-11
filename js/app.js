@@ -10,14 +10,14 @@
     k: 2, inks: ['#222222', '#e0457b', '#2a8fd6'], paper: '#ffffff', N: 10, gain: 2.5, overprint: false,
     // same shape and lpi on every plate, angles 30 degrees apart from 45 (avoids moire)
     screens: [45, 75, 105].map((angle, i) => ({ shape: 'dot', lpi: 100, angle, scratchLen: 3, scratchAngle: [-35, 55, 10][i], scratchAmt: 50 })),
-    stage: 'chart', swatchMode: 'flat', panel: 'img', viewPlate: -1,
-    dpi: 600, applyMode: 'cell',
-    convMode: 'block', bright: 0, contrast: 0, lightWeight: 50, blur: 0, lineInk: 0, lineTh: 50,
+    stage: 'chart', swatchMode: 'flat',
+    viewInks: 0, // bit mask of the inks shown in the right preview (none = empty)
+    dpi: 600, blur: 0, lineInk: 0,
     sizePreset: 'src', outWmm: 182, outHmm: 257, unit: 'mm', lockRatio: true,
     basePx: null, // pixel size of the first image (or PSD document): the "same as original" size
     layers: [],   // [{id, name, role: tone|line|off, iw, ih, x, y, w, h}] top first; x/y/w/h in mm on the canvas
     selLayer: null,
-    previewBg: '#ffffff', outBg: 'transparent',
+    outBg: 'transparent',
   };
   const S = JSON.parse(JSON.stringify(DEF));
   try {
@@ -27,9 +27,9 @@
       // the separate image dpi is gone: the image is always sampled at the output dpi
       delete o.srcDpi; delete o.sampleV;
       ['layers', 'basePx', 'selLayer', 'viewMode', 'editInk', 'scale', 'offXmm', 'offYmm'].forEach((k) => delete o[k]);
-      if (o.panel === 'line') o.panel = 'img';
-      if (o.panel === 'plates') o.panel = 'screen';
-      if (typeof o.viewPlate === 'number' && o.viewPlate >= 0 && o.panel !== 'screen') o.viewPlate = -1;
+      // gone with the one-page layout: panels, image adjustments, cell mode, preview background, per-plate lpi
+      ['panel', 'viewPlate', 'applyMode', 'convMode', 'bright', 'contrast', 'lightWeight', 'lineTh', 'previewBg'].forEach((k) => delete o[k]);
+      if (o.outBg !== 'white') o.outBg = 'transparent';
       Object.assign(S, o);
     }
   } catch (e) { /* storage unavailable */ }
@@ -37,11 +37,12 @@
   while (S.inks.length < 3) S.inks.push(DEF.inks[S.inks.length]);
   if (!Array.isArray(S.screens)) S.screens = JSON.parse(JSON.stringify(DEF.screens));
   for (let i = 0; i < 3; i++) S.screens[i] = Object.assign({}, DEF.screens[i], S.screens[i] || {});
-  if (!['img', 'screen', 'layout', 'out'].includes(S.panel)) S.panel = 'img';
+  S.screens.forEach((sc) => { sc.lpi = S.screens[0].lpi; });
+  { const g = [1, 1.4, 2.5]; S.gain = g.reduce((a, b) => (Math.abs(b - S.gain) < Math.abs(a - S.gain) ? b : a)); }
   const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ } history.commit(); };
 
-  /* ---- undo / redo of settings and layer placement (Ctrl+Z, Ctrl+Shift+Z). Image pixels and imported plates are not part of it. */
-  const VIEW_KEYS = ['stage', 'swatchMode', 'panel', 'viewPlate', 'unit', 'selLayer'];
+  /* ---- undo / redo of settings and layer placement (Ctrl+Z, Ctrl+Shift+Z). Image pixels are not part of it. */
+  const VIEW_KEYS = ['stage', 'swatchMode', 'viewInks', 'unit', 'selLayer'];
   const snap = () => { const o = JSON.parse(JSON.stringify(S)); VIEW_KEYS.forEach((k) => delete o[k]); return JSON.stringify(o); };
   const history = {
     stack: [], pos: -1, t: 0, restoring: false,
@@ -82,7 +83,6 @@
   let lineImg = null;    // {name, data: ImageData}: composited line-art layers
   let lineMask = null;   // {w, h, bits, count}
   const imgs = new Map(); // layer id -> {data: ImageData, canvas}
-  const plates = [null, null, null]; // imported plates {w, h, bits, name}
   let selected = -1, hovered = -1;
 
   /* ---------------------------------------------------------- helpers */
@@ -103,8 +103,8 @@
   /** Composited px per output px after resampling to the output dpi. */
   const sampleRatio = () => srcScale();
   const dpr = () => window.devicePixelRatio || 1;
-  const anyPlate = () => plates.slice(0, S.k).some(Boolean);
-  const canExport = () => !!doc || anyPlate();
+  const canExport = () => !!doc;
+  let exporting = false;
   function debounce(fn, ms) { let t = 0; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
   const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const themeBg = () => TC.hexToRgb(cssVar('--bg') || '#f1f1ef');
@@ -118,12 +118,6 @@
       const d = v - S.screens[0][key];
       S.screens.forEach((sc) => { sc[key] = Math.round((sc[key] + d) * 10) / 10; });
     } else S.screens.forEach((sc) => { sc[key] = v; });
-  }
-  /** One plate's lpi stays within -20% .. +25% of the other plates' mean. */
-  function lpiRange(i) {
-    if (i === undefined || !multi()) return [10, 200];
-    const o = S.screens.slice(0, S.k).filter((_, j) => j !== i), m = o.reduce((a, b) => a + b.lpi, 0) / o.length;
-    return [Math.max(10, m * 0.8), Math.min(200, m * 1.25)];
   }
   const activeScreens = () => (S.overprint ? S.screens.slice(0, S.k) : [S.screens[0]]);
 
@@ -153,25 +147,6 @@
     segInd(box);
   }
   function onSeg(sel, fn) { $(sel).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b || !b.dataset.v || b.parentNode !== $(sel)) return; setSeg(sel, b.dataset.v); fn(b.dataset.v); }); }
-  function inkSeg(sel, cur, all) {
-    const box = $(sel);
-    box.innerHTML = '';
-    if (all) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.dataset.v = '-1'; b.textContent = '全部';
-      box.appendChild(b);
-    }
-    for (let i = 0; i < S.k; i++) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.dataset.v = String(i);
-      b.innerHTML = '<span class="chip"></span>';
-      b.firstChild.style.background = S.inks[i];
-      b.append(L[i]);
-      box.appendChild(b);
-    }
-    setSeg(box, cur);
-  }
-
   /** Colour of each ink mask on white (inks as films); mask 0 = bg. Packed 0xRRGGBB. */
   function maskTable(bg) {
     const T = pal.inkRgb.map((c) => c.map((v) => TC.LIN[v]));
@@ -186,10 +161,10 @@
   function makeRenderer(extra) {
     const { W, H } = outPx();
     return TC.makeRenderer(Object.assign({
-      pal, dpi: S.dpi, overprint: S.overprint, screens: activeScreens(), cellMode: S.applyMode === 'cell',
+      pal, dpi: S.dpi, overprint: S.overprint, screens: activeScreens(), cellMode: true,
       src: toneSrc, docW: doc ? doc.w : 1, docH: doc ? doc.h : 1, scale: srcScale(), offX: 0, offY: 0,
       line: lineMask ? { w: lineMask.w, h: lineMask.h, bits: lineMask.bits, ink: Math.min(S.lineInk, S.k - 1) } : null,
-      plates: plates.slice(0, S.k), outW: W, outH: H, printSim: false,
+      outW: W, outH: H, printSim: false,
     }, extra || {}));
   }
 
@@ -306,13 +281,16 @@
 
   /* ------------------------------------------------------------ inks */
   const PALETTE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5c-4.9 0-8.5 3.6-8.5 8.2 0 4.5 3.6 8.8 8.2 8.8 1.2 0 1.8-.8 1.8-1.7 0-1.2-1-1.6-1-2.6 0-1 .8-1.7 1.8-1.7h2.2c2.6 0 4-1.8 4-4.3 0-3.7-3.8-6.7-8.5-6.7z"/><rect class="dot" x="7" y="10" width="2.4" height="2.4"/><rect class="dot" x="10" y="6.6" width="2.4" height="2.4"/><rect class="dot" x="14.2" y="7.4" width="2.4" height="2.4"/></svg>';
+  const CHECK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2l2.4 2.4 4.6-5"/></svg>';
+  /** Each ink is one output layer: a box to show it in the right preview, a 線 toggle (prints the line art), colour, library, remove. */
   function renderInks() {
     const box = $('#inkList');
     box.innerHTML = '';
-    const row = (tag, value, onSet, removable, cls) => {
+    const row = (tag, value, onSet, removable, i) => {
       const r = document.createElement('div');
-      r.className = 'ink' + (cls ? ' ' + cls : '');
-      r.innerHTML = `<span class="tag"></span><input type="color"><label class="hexbox"><input type="text" class="hex" maxlength="7" spellcheck="false"><span class="iname"></span></label><button class="lib" type="button" title="常用墨色">${PALETTE_ICON}</button><span></span>`;
+      const paper = i < 0;
+      r.className = 'ink' + (paper ? ' paper' : '');
+      r.innerHTML = `<span class="vis"></span><span class="tag"></span><input type="color"><label class="hexbox"><input type="text" class="hex" maxlength="7" spellcheck="false"><span class="iname"></span></label><span class="lslot"></span><button class="lib" type="button" title="常用墨色">${PALETTE_ICON}</button><span></span>`;
       r.querySelector('.tag').textContent = tag;
       const cp = r.querySelector('input[type=color]'), hx = r.querySelector('.hex');
       cp.value = value; hx.value = value;
@@ -324,6 +302,28 @@
       cp.addEventListener('input', () => { hx.value = cp.value; onSet(cp.value, false); });
       cp.addEventListener('change', () => { onSet(cp.value, true); r.querySelector('.iname').textContent = TC.inkName(cp.value); });
       hx.addEventListener('change', () => { if (isHex(hx.value)) { cp.value = normHex(hx.value); hx.value = cp.value; onSet(cp.value, true); r.querySelector('.iname').textContent = TC.inkName(cp.value); } else hx.value = cp.value; });
+      if (!paper) {
+        const v = document.createElement('button');
+        v.type = 'button'; v.className = 'vis'; v.innerHTML = CHECK_ICON;
+        v.title = '在右側預覽檢視這一版'; v.setAttribute('aria-label', `在右側預覽檢視 ${tag} 版`);
+        v.setAttribute('aria-pressed', String(!!(S.viewInks & (1 << i))));
+        v.addEventListener('click', () => {
+          S.viewInks ^= 1 << i;
+          v.setAttribute('aria-pressed', String(!!(S.viewInks & (1 << i))));
+          viewChanged();
+        });
+        r.querySelector('span.vis').replaceWith(v);
+        const ln = document.createElement('button');
+        ln.type = 'button'; ln.className = 'lineink'; ln.textContent = '線';
+        ln.title = '線稿用這個墨色實印'; ln.setAttribute('aria-label', `線稿用 ${tag} 印`);
+        ln.setAttribute('aria-pressed', String(Math.min(S.lineInk, S.k - 1) === i));
+        ln.addEventListener('click', () => {
+          S.lineInk = i;
+          $$('#inkList .lineink').forEach((b, j) => b.setAttribute('aria-pressed', String(j === i)));
+          save(); renderAll();
+        });
+        r.querySelector('.lslot').replaceWith(ln);
+      }
       if (removable) {
         const b = document.createElement('button');
         b.className = 'rm'; b.type = 'button'; b.title = '移除'; b.textContent = '×';
@@ -334,7 +334,7 @@
     };
     for (let i = 0; i < S.k; i++) {
       row(L[i], S.inks[i], (v, fin) => { S.inks[i] = v; inkColoursChanged(); paletteChanged(fin); },
-        S.k > 1 ? () => removeInk(i) : null);
+        S.k > 1 ? () => removeInk(i) : null, i);
     }
     if (S.k < 3) {
       const add = document.createElement('button');
@@ -343,18 +343,31 @@
       add.addEventListener('click', () => { S.k++; inkCountChanged(); });
       box.appendChild(add);
     }
-    row('紙', S.paper, (v, fin) => { S.paper = v; paletteChanged(fin); }, null, 'paper');
+    row('紙', S.paper, (v, fin) => { S.paper = v; paletteChanged(fin); }, null, -1);
+    syncLineRows();
+  }
+  /** The 線 toggles only matter when some layer is line art. */
+  function syncLineRows() { $('#inkList').classList.toggle('lines', liveLayers().some((l) => l.role === 'line')); }
+  /** The right preview shows the ticked inks; nothing ticked = empty. */
+  function viewChanged() {
+    S.viewInks &= (1 << S.k) - 1;
+    try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ }
+    paneTags();
+    const p = panes[1];
+    if (S.viewInks && !p.fitted) fitView(p); else requestRender(p);
   }
   function removeInk(i) {
     const [c] = S.inks.splice(i, 1); S.inks.push(c);
     const [s] = S.screens.splice(i, 1); S.screens.push(s);
-    const [p] = plates.splice(i, 1); plates.push(p);
+    const low = S.viewInks & ((1 << i) - 1), high = (S.viewInks >> (i + 1)) << i;
+    S.viewInks = low | high;
+    if (S.lineInk > i) S.lineInk--;
     S.k--;
     inkCountChanged();
   }
   function inkCountChanged() {
     selected = -1; hovered = -1;
-    if (S.viewPlate >= S.k) S.viewPlate = -1;
+    S.viewInks &= (1 << S.k) - 1;
     S.lineInk = Math.min(S.lineInk, S.k - 1);
     renderInks();
     inkColoursChanged();
@@ -363,8 +376,7 @@
   }
   // everything that shows ink chips
   function inkColoursChanged() {
-    inkSeg('#lineInk', Math.min(S.lineInk, S.k - 1));
-    renderPlates();
+    renderPlateAngles();
     renderOutPlates();
     paneTags();
   }
@@ -378,7 +390,7 @@
     $('#palCount').title = pal.dup ? `${pal.dup} 組顏色相同` : '';
     chart.model = TC.chartModel(pal);
   }
-  const reconvertSoon = debounce(async () => { if (tone && tone.width * tone.height > 2e6) await busy('分色中…'); reconvert(); renderAll(); thumbsSoon(); setStatus(); }, 250);
+  const reconvertSoon = debounce(async () => { if (tone && tone.width * tone.height > 2e6) await busy('分色中…'); reconvert(); renderAll(); setStatus(); }, 250);
   function paletteChanged(final) {
     rebuildPalette();
     drawChart();
@@ -387,7 +399,6 @@
     if (final) save();
     if (tone || lineImg) reconvertSoon(); else renderAll();
     updateInfo();
-    if (S.stage === 'chart') chartStatus();
   }
 
   /* ------------------------------------------------------- chart (stage) */
@@ -463,9 +474,9 @@
     const i = chartHit(ev);
     if (i === hovered) return;
     hovered = i === undefined ? -1 : i;
-    drawChartOverlay(); showDetail(); chartStatus();
+    drawChartOverlay(); showDetail();
   });
-  co.addEventListener('mouseleave', () => { hovered = -1; drawChartOverlay(); showDetail(); chartStatus(); });
+  co.addEventListener('mouseleave', () => { hovered = -1; drawChartOverlay(); showDetail(); });
   co.addEventListener('click', (ev) => {
     const i = chartHit(ev);
     if (i === undefined || i < 0) { selected = -1; }
@@ -473,11 +484,6 @@
     drawChartOverlay(); showDetail();
     if (selected >= 0) copyHex();
   });
-  function chartStatus() {
-    if (S.stage !== 'chart') return;
-    const e = pal.entries[hovered >= 0 ? hovered : selected];
-    $('#status').textContent = e ? `${entryLabel(e)}　${e.hex}` : `${pal.entries.length} 色 · ${S.overprint ? '疊印' : '不疊印'} · 每色 ${S.N} 格`;
-  }
   const entryLabel = (e) => (e.total === 0 ? '紙' : e.steps.map((s, i) => (s ? `${L[i]} ${TC.pct(s, S.N)}%` : '')).filter(Boolean).join(' · '));
   function copyHex() {
     const e = pal.entries[selected >= 0 ? selected : hovered];
@@ -541,7 +547,7 @@
   let lid = 0;
   const newId = () => 'L' + (++lid) + '_' + Math.random().toString(36).slice(2, 6);
   const layerById = (id) => S.layers.find((l) => l.id === id) || null;
-  const selLayer = () => (S.panel === 'img' ? layerById(S.selLayer) : null);
+  const selLayer = () => layerById(S.selLayer);
   function layerCanvas(id) {
     const im = imgs.get(id);
     if (!im) return null;
@@ -677,18 +683,20 @@
   async function recompose(force) {
     const changed = composeAll();
     if (changed || force) {
-      if (tone && tone.width * tone.height > 1e6) await busy(S.convMode === 'smooth' ? '平滑分色計算中…' : '分色中…');
+      if (tone && tone.width * tone.height > 1e6) await busy('分色中…');
       reconvert();
     } else applyResample();
-    updateSourceUI(); updateInfo(); renderAll(); thumbsSoon(); setStatus();
+    updateSourceUI(); updateInfo(); updateControls(); syncSizeChips(); renderAll(); setStatus();
   }
   const recomposeSoon = debounce(() => recompose(false), 150);
 
   function reconvert() {
-    toneBase = tone && pal ? TC.convertImage(pal, tone, { mode: S.convMode, bright: S.bright, contrast: S.contrast, lightWeight: S.lightWeight / 100 }) : null;
+    // colours on the chart stay exact; colours in between get their own ink amounts (dot sizes)
+    toneBase = tone && pal ? TC.convertImage(pal, tone) : null;
     applyBlur();
-    lineMask = lineImg ? TC.lineMask(lineImg.data, S.lineTh) : null;
+    lineMask = lineImg ? TC.lineMask(lineImg.data, LINE_TH) : null;
   }
+  const LINE_TH = 50;
   let toneBlur = null, sampledAt = '';
   function applyBlur() {
     toneBlur = toneBase && S.blur > 0 ? TC.blurPlanes(toneBase, S.blur, pal.overprint) : toneBase;
@@ -710,13 +718,8 @@
   const blurChanged = debounce(async () => {
     if (!toneBase) { save(); return; }
     if (toneBase.w * toneBase.h > 2e6) await busy('模糊中…');
-    applyBlur(); renderAll(); thumbsSoon(); save(); setStatus();
+    applyBlur(); renderAll(); save(); setStatus();
   }, 160);
-  const convChanged = debounce(async () => {
-    if (tone) await busy(S.convMode === 'smooth' ? '平滑分色計算中…' : '分色中…');
-    reconvert(); renderAll(); thumbsSoon(); save(); setStatus();
-  }, 220);
-  const lineChanged = debounce(() => { lineMask = lineImg ? TC.lineMask(lineImg.data, S.lineTh) : null; renderAll(); save(); }, 120);
 
   /* ---- layer list: drag to reorder, role per layer, click to select */
   const GRIP = '<svg viewBox="0 0 8 14" aria-hidden="true"><rect x="0" y="0" width="3" height="3"/><rect x="5" y="0" width="3" height="3"/><rect x="0" y="5.5" width="3" height="3"/><rect x="5" y="5.5" width="3" height="3"/><rect x="0" y="11" width="3" height="3"/><rect x="5" y="11" width="3" height="3"/></svg>';
@@ -749,19 +752,20 @@
         l.role = b.dataset.v;
         setSeg(seg, l.role);
         r.classList.toggle('off', l.role === 'off');
+        syncLineRows();
         save(); recompose(false);
       });
       const rm = document.createElement('button');
       rm.type = 'button'; rm.className = 'rm'; rm.textContent = '×'; rm.title = '移除這個圖層'; rm.setAttribute('aria-label', '移除 ' + l.name);
       rm.addEventListener('click', (e) => { e.stopPropagation(); removeLayer(l.id); });
       r.append(seg, rm);
-      r.addEventListener('click', () => { S.selLayer = S.selLayer === l.id ? null : l.id; renderLayers(); drawOverlays(); updateCard(); });
+      r.addEventListener('click', () => { S.selLayer = S.selLayer === l.id ? null : l.id; renderLayers(); drawOverlays(); });
       gripDrag(r.querySelector('.grip'), r, l.id);
       box.appendChild(r);
       segInd(seg);
     });
     $('#alignBox').hidden = !layerById(S.selLayer);
-    updateTiles();
+    syncLineRows();
   }
   function gripDrag(grip, row, id) {
     grip.addEventListener('click', (e) => e.stopPropagation());
@@ -816,7 +820,7 @@
       case 'fit': { const f = Math.min(W / l.w, H / l.h); l.w *= f; l.h *= f; l.x = (W - l.w) / 2; l.y = (H - l.h) / 2; break; }
       default: return;
     }
-    layersChanged(); drawOverlays(); updateCard();
+    layersChanged(); drawOverlays();
   });
 
   /* ---- canvas size: presets, width / height (ratio lock), layers follow */
@@ -863,19 +867,20 @@
   function syncSizeChips() { $$('#sizeChips button').forEach((b) => b.classList.toggle('on', b.dataset.id === S.sizePreset)); }
   const renderSoon = debounce(() => renderAll(), 30);
   function layoutChanged(final) {
-    syncSizeChips(); updateControls(); updateInfo(); updateCard();
-    if (final) { save(); renderPlates(); recomposeSoon(); } else { drawOverlays(); renderSoon(); }
+    syncSizeChips(); updateControls(); updateInfo();
+    if (final) { save(); recomposeSoon(); } else { drawOverlays(); renderSoon(); }
   }
   function dotsChanged(final) {
     updateInfo(); showDetail();
     if (S.swatchMode === 'dots') drawChartSoon();
     if (final) save();
     renderSoon();
-    thumbsSoon();
   }
 
   /* ------------------------------------------------------- image in */
-  function busy(msg) { $('#status').textContent = msg; return nextFrame().then(nextFrame); }
+  /** A short note over the preview while something slow runs; setStatus() clears it. */
+  function busy(msg) { const b = $('#busy'); b.textContent = msg; b.hidden = false; return nextFrame().then(nextFrame); }
+  function setStatus() { $('#busy').hidden = true; }
   /**
    * Swap in the library inks that best reproduce the image. Skipped (unless forced) when the picture
    * was drawn with the current palette. The note appears under the 自動選色 button with a 7 s undo.
@@ -884,7 +889,7 @@
     const btn = $('#recommendInks');
     if (!force && TC.paletteShare(pal, img) >= 0.9) return false;
     await busy('挑選墨色…');
-    const rec = TC.recommendInks(img, { k: S.k, paper: S.paper, overprint: S.overprint, gain: S.gain, lightWeight: S.lightWeight / 100 });
+    const rec = TC.recommendInks(img, { k: S.k, paper: S.paper, overprint: S.overprint, gain: S.gain });
     setStatus();
     if (!rec) return false;
     const prev = S.inks.slice();
@@ -900,7 +905,7 @@
   }
   $('#recommendInks').addEventListener('click', async () => {
     if (!tone) { TC.notify('先匯入圖片', 2500, null, $('#recommendInks')); return; }
-    if (await recommendFor(tone, true)) { reconvert(); renderAll(); thumbsSoon(); }
+    if (await recommendFor(tone, true)) { reconvert(); renderAll(); }
   });
 
   /* ---- common ink picker */
@@ -936,36 +941,18 @@
     if (!e.target.closest('#inkPop') && !e.target.closest('.lib')) closeInkPop();
   });
 
-  /* ---- what the preview shows, the card, the tiles */
+  /* ---- what the preview shows */
   function updateSourceUI() {
     const has = canExport();
     document.body.classList.toggle('hasimg', S.layers.length > 0);
     $('#dropzone').hidden = has;
-    panes.forEach((p) => { p.bar.hidden = !has; });
-    $('#exportPNG').disabled = !has;
-    $('#exportPsd').disabled = !has; $('#exportPngs').disabled = !has;
-    $$('#outPlates button').forEach((b) => { b.disabled = !has; });
-    updateTiles(); updateCard(); thumbsSoon();
+    syncExportBtns();
+    paneTags();
     setStatus();
-  }
-  function cardLayer() {
-    const live = liveLayers();
-    return layerById(S.selLayer) || live.slice().reverse().find((l) => l.role === 'tone') || live[live.length - 1] || null;
-  }
-  function updateCard() {
-    const l = cardLayer();
-    $('#imgCard').hidden = !l;
-    if (!l) return;
-    $('#imName').textContent = l.name;
-    $('#imSize').textContent = `${l.iw}×${l.ih} px · ${round(l.w, 1)}×${round(l.h, 1)} mm`;
-    const th = $('#thumb'), tctx = th.getContext('2d');
-    tctx.clearRect(0, 0, 64, 64);
-    const src = layerCanvas(l.id);
-    if (src) { const f = Math.min(64 / l.iw, 64 / l.ih); tctx.drawImage(src, (64 - l.iw * f) / 2, (64 - l.ih * f) / 2, l.iw * f, l.ih * f); }
   }
 
   /* ------------------------------------------------------- preview: two panes */
-  // left: the whole result; right: follows the panel being edited. Each pane zooms, pans and rotates on its own.
+  // left: the whole result; right: only the inks ticked in the ink list (empty when none). Each pane zooms, pans and rotates on its own.
   const wrap = $('#previewWrap');
   const panes = [mkPane($('#pvL'), 'L'), mkPane($('#pvR'), 'R')];
   let spaceDown = false, lastPane = panes[0];
@@ -999,17 +986,19 @@
     paneEvents(p);
     return p;
   }
+  const viewMask = () => S.viewInks & ((1 << S.k) - 1);
   function paneMode(p) {
     if (p.side === 'L') return 'dots';
-    if (S.panel === 'img') return 'avg';
-    if (S.panel === 'screen' && S.viewPlate >= 0 && S.viewPlate < S.k) return 'plate';
-    return 'press';
+    return viewMask() ? 'inks' : 'none';
   }
   function paneTags() {
+    const has = canExport();
     panes.forEach((p) => {
       const m = paneMode(p);
-      p.tag.textContent = m === 'dots' ? '總體' : m === 'avg' ? '色表色' : m === 'plate' ? `${L[S.viewPlate]} 版` : '印刷模擬';
+      p.tag.textContent = m === 'dots' ? '總體' : L.slice(0, S.k).filter((_, i) => viewMask() & (1 << i)).join('＋') + ' 版';
       p.tag.classList.toggle('hot', p.side === 'R');
+      p.tag.hidden = !has || m === 'none';
+      p.bar.hidden = !has || m === 'none';
     });
   }
   const renderAll = () => panes.forEach((p) => requestRender(p));
@@ -1075,7 +1064,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, p.ov.width, p.ov.height);
     syncBar(p);
-    if (!canExport()) return;
+    if (!canExport() || paneMode(p) === 'none') return;
     const d = dpr(), { W, H } = outPx(), z = p.view.zoom, [c, s] = rotCS(p.view.rot);
     ctx.setTransform(z * c, z * s, -z * s, z * c, p.view.panX, p.view.panY);
     ctx.lineWidth = d / z;
@@ -1115,19 +1104,19 @@
     drawOverlay(p);
     const cv = p.cv, w = cv.width, h = cv.height;
     const ctx = cv.getContext('2d');
-    if (!canExport()) { ctx.clearRect(0, 0, w, h); return; }
+    if (!canExport() || paneMode(p) === 'none') { ctx.clearRect(0, 0, w, h); return; }
     const image = ctx.createImageData(w, h);
     const D = new Uint32Array(image.data.buffer);
     const toU32 = (q) => 0xff000000 | ((q & 255) << 16) | (q & 0xff00) | ((q >> 16) & 255);
     const { W, H } = outPx();
     const z = p.view.zoom, panX = p.view.panX, panY = p.view.panY, [rc, rs] = rotCS(p.view.rot);
     const mode = paneMode(p);
-    const R = makeRenderer({ printSim: mode === 'press' });
-    const bg = packHex(S.previewBg), wb = themeBg(), WS = pack(wb[0], wb[1], wb[2]);
+    // the ticked inks are shown as printed (dot gain); the whole result shows the nominal dots
+    const R = makeRenderer({ printSim: mode === 'inks' });
+    const bg = packHex(S.paper), wb = themeBg(), WS = pack(wb[0], wb[1], wb[2]);
     const T = maskTable(bg);
     let colorAt;
-    if (mode === 'avg') colorAt = (x, y) => { const v = R.avgRgbAt(x, y); return v === -1 ? bg : v < -1 ? T[-1 - v] : v; };
-    else if (mode === 'plate') { const bit = 1 << S.viewPlate, ink = T[bit]; colorAt = (x, y) => (R.maskAt(x, y) & bit ? ink : bg); }
+    if (mode === 'inks') { const sel = viewMask(); colorAt = (x, y) => T[R.maskAt(x, y) & sel]; }
     else colorAt = (x, y) => T[R.maskAt(x, y)];
     const LIN = TC.LIN, iz = 1 / z;
     const passes = [{ b: w * h > 1.5e6 ? 4 : 2, ss: 1 }, { b: 1, ss: 1 }];
@@ -1238,11 +1227,10 @@
           l.x = mx < a.x ? a.x - l.w : a.x;
           l.y = my < a.y ? a.y - l.h : a.y;
         }
-        drawOverlays(); updateCard();
+        drawOverlays();
         return;
       }
       lastPane = p;
-      hoverStatus(p, sp);
     });
     const end = (ev) => {
       if (!drag || drag.p !== p) return;
@@ -1250,16 +1238,15 @@
       drag = null;
       ov.classList.remove('grabbing', 'moving', 'sizing');
       if ((d0.mode === 'move' || d0.mode === 'size') && d0.moved) { layersChanged(); drawOverlays(); return; }
-      if (!d0.moved && S.panel === 'img' && S.stage === 'image' && ev.type === 'pointerup') {
+      if (!d0.moved && S.stage === 'image' && ev.type === 'pointerup') {
         const hit = layerAt(d0.op.x, d0.op.y);
         const id = hit ? hit.id : null;
-        if (id !== S.selLayer) { S.selLayer = id; renderLayers(); updateCard(); }
+        if (id !== S.selLayer) { S.selLayer = id; renderLayers(); }
       }
       drawOverlays();
     };
     ov.addEventListener('pointerup', end);
     ov.addEventListener('pointercancel', end);
-    ov.addEventListener('mouseleave', () => setStatus());
     ov.addEventListener('wheel', (ev) => {
       if (!canExport()) return;
       ev.preventDefault();
@@ -1268,21 +1255,9 @@
       else setZoom(p, p.view.zoom * Math.exp(-ev.deltaY * 0.0015), sp.x, sp.y);
     }, { passive: false });
   }
-  function hoverStatus(p, sp) {
-    if (!canExport()) return;
-    const o = toOut(p, sp.x, sp.y), { W, H } = outPx();
-    if (o.x < 0 || o.y < 0 || o.x >= W || o.y >= H) { setStatus(); return; }
-    const st = makeRenderer().stepsAt(Math.floor(o.x) + 0.5, Math.floor(o.y) + 0.5);
-    const parts = st.steps.map((s, i) => (s ? `${L[i]} ${round((s / st.Q) * 100, 1)}%` : '')).filter(Boolean).join(' · ');
-    const what = st.line ? `線稿（${L[Math.min(S.lineInk, S.k - 1)]} 實色）` : parts || '紙';
-    $('#status').textContent = `${round(pxToMm(o.x), 1)}, ${round(pxToMm(o.y), 1)} mm　(${Math.floor(o.x)}, ${Math.floor(o.y)} px)　→　${what}`;
-  }
-  function setStatus() {
-    if (S.stage === 'chart') { chartStatus(); return; }
-    $('#status').textContent = canExport() ? (S.panel === 'img' && S.layers.length ? '點選圖層後可在預覽上拖曳移動、拉角縮放 · 滾輪縮放 · Alt＋滾輪旋轉' : '滾輪縮放 · 拖曳平移 · Alt＋滾輪旋轉 · 0 整頁 · 1 為 1:1') : ' ';
-  }
   window.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && !$('#inkPop').hidden) { closeInkPop(); return; }
+    if (ev.key === 'Escape' && !$('#dlPop').hidden) { closeDl(); return; }
     const typing = /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName) && !/range|color|button/.test(ev.target.type);
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !typing) {
       const k = ev.key.toLowerCase();
@@ -1297,13 +1272,13 @@
     if (ev.code === 'Space') { spaceDown = true; if (S.stage === 'image') ev.preventDefault(); return; }
     if (S.stage !== 'image' || !canExport()) return;
     const l = selLayer();
-    if (ev.key === 'Escape' && l) { S.selLayer = null; renderLayers(); drawOverlays(); updateCard(); return; }
+    if (ev.key === 'Escape' && l) { S.selLayer = null; renderLayers(); drawOverlays(); return; }
     if (l && /^Arrow/.test(ev.key)) {
       ev.preventDefault();
       const st = ev.shiftKey ? 10 : 1;
       if (ev.key === 'ArrowLeft') l.x -= st; else if (ev.key === 'ArrowRight') l.x += st;
       else if (ev.key === 'ArrowUp') l.y -= st; else l.y += st;
-      drawOverlays(); updateCard();
+      drawOverlays();
       nudgeDone();
       return;
     }
@@ -1328,117 +1303,21 @@
     setStatus();
   }
 
-  /* ------------------------------------------------------- plates (in 網點色版) */
-  let plateTarget = 0;
-  function renderPlates() {
-    const box = $('#plateList');
+  /* ------------------------------------------------------- per-plate angles (overprint only) */
+  function renderPlateAngles() {
+    const box = $('#plateAngles');
     box.innerHTML = '';
-    const { W, H } = outPx();
+    if (!multi()) return;
     for (let i = 0; i < S.k; i++) {
-      const r = document.createElement('div');
-      r.className = 'plate' + (S.viewPlate === i ? ' sel' : '');
-      r.title = '點一下在右邊預覽只看這一版';
-      const th = document.createElement('canvas');
-      th.className = 'pthumb'; th.width = 168; th.height = 126;
-      th.setAttribute('role', 'img'); th.setAttribute('aria-label', L[i] + ' 版縮圖');
-      const body = document.createElement('div');
-      body.className = 'pbody';
-      const p = plates[i];
-      const head = document.createElement('div');
-      head.className = 'ptxt';
-      head.innerHTML = '<span class="chip"></span><b></b><span class="pcov"></span>';
-      head.firstChild.style.background = S.inks[i];
-      head.children[1].textContent = `${L[i]} 版`;
-      if (p) { const t = document.createElement('span'); t.className = 'on'; t.textContent = p.w === W && p.h === H ? '已替換' : `已替換 ${p.w}×${p.h}`; head.appendChild(t); }
-      body.appendChild(head);
-      if (multi()) {
-        const f = document.createElement('div');
-        f.className = 'pfields';
-        numCtl({ host: f, label: '線數', noBar: true, min: () => lpiRange(i)[0], max: () => lpiRange(i)[1], step: 0.5, digits: 1, unit: 'lpi', nudge: 1,
-          get: () => S.screens[i].lpi, set: (v, fin) => { setScreen('lpi', v, i); dotsChanged(fin); updateTiles(); } });
-        numCtl({ host: f, label: '角度', noBar: true, min: -360, max: 360, step: 0.5, digits: 1, unit: '°', nudge: 1,
-          get: () => S.screens[i].angle, set: (v, fin) => { setScreen('angle', v, i); dotsChanged(fin); } });
-        body.appendChild(f);
-      }
-      const acts = document.createElement('div');
-      acts.className = 'pacts';
-      const btn = (text, title, fn) => {
-        const b = document.createElement('button');
-        b.className = 'mini'; b.type = 'button'; b.textContent = text; if (title) b.title = title;
-        b.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
-        acts.appendChild(b);
-      };
-      btn('匯入', '黑白或透明底的圖：有墨 = 上墨，取代這一色的網點', () => { plateTarget = i; $('#plateFile').click(); });
-      if (p) btn('還原', '改回自動分色的網點', () => { plates[i] = null; renderPlates(); updateSourceUI(); renderAll(); });
-      body.appendChild(acts);
-      r.append(th, body);
-      r.addEventListener('click', (e) => {
-        if (e.target.closest('.numbox, button, input')) return;
-        S.viewPlate = S.viewPlate === i ? -1 : i;
-        $$('#plateList .plate').forEach((x, j) => x.classList.toggle('sel', j === S.viewPlate));
-        try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (err) { /* ignore */ }
-        paneTags(); requestRender(panes[1]);
-      });
-      box.appendChild(r);
+      const c = numCtl({ host: box, label: `${L[i]} 版角度`, noBar: true, min: -360, max: 360, step: 0.5, digits: 1, unit: '°', nudge: 1,
+        get: () => S.screens[i].angle, set: (v, fin) => { setScreen('angle', v, i); dotsChanged(fin); } });
+      const chip = document.createElement('span');
+      chip.className = 'chip'; chip.style.background = S.inks[i];
+      c.el.querySelector('label').prepend(chip);
     }
-    updateControls();
-    thumbsSoon();
   }
-  /** Plate thumbnails: ink coverage per thumbnail pixel (4 x 4 samples), drawn in the ink colour over transparency. */
-  const thumbsSoon = debounce(() => drawThumbs(), 350);
-  function drawThumbs() {
-    if (S.panel !== 'screen') return;
-    const cvs = Array.from(document.querySelectorAll('#plateList .pthumb'));
-    if (!cvs.length || !pal) return;
-    const has = canExport();
-    const { W, H } = outPx();
-    const tw = 168, th = 126, f = Math.min(tw / W, th / H), w = Math.max(1, Math.round(W * f)), h = Math.max(1, Math.round(H * f));
-    const ox = Math.floor((tw - w) / 2), oy = Math.floor((th - h) / 2);
-    const k = S.k, cov = new Float32Array(k * w * h), tot = new Float64Array(k);
-    if (has) {
-      const R = makeRenderer(), sx = W / w, sy = H / h;
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        for (let j = 0; j < 4; j++) for (let i2 = 0; i2 < 4; i2++) {
-          const m = R.maskAt(Math.floor((x + (i2 + 0.5) / 4) * sx) + 0.5, Math.floor((y + (j + 0.5) / 4) * sy) + 0.5);
-          if (m) for (let i = 0; i < k; i++) if (m & (1 << i)) cov[i * w * h + y * w + x] += 1 / 16;
-        }
-      }
-    }
-    cvs.forEach((c, i) => {
-      if (i >= k) return;
-      const ctx = c.getContext('2d');
-      ctx.clearRect(0, 0, tw, th);
-      const id = ctx.createImageData(w, h), D = id.data, col = TC.hexToRgb(S.inks[i]);
-      let sum = 0;
-      for (let q = 0; q < w * h; q++) {
-        const a = cov[i * w * h + q];
-        sum += a;
-        D[q * 4] = col[0]; D[q * 4 + 1] = col[1]; D[q * 4 + 2] = col[2]; D[q * 4 + 3] = Math.round(a * 255);
-      }
-      tot[i] = sum / (w * h);
-      ctx.putImageData(id, ox, oy);
-      ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.lineWidth = 1;
-      ctx.strokeRect(ox + 0.5, oy + 0.5, w - 1, h - 1);
-      const lbl = c.parentNode.querySelector('.pcov');
-      if (lbl) lbl.textContent = has ? `覆蓋 ${round(tot[i] * 100, 1)}%` : '';
-    });
-  }
-  $('#plateFile').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
-    try {
-      const data = await TC.readImageFile(f);
-      const b = TC.plateBits(data);
-      plates[plateTarget] = Object.assign(b, { name: f.name });
-      const { W, H } = outPx();
-      if (b.w !== W || b.h !== H) TC.notify(`色版是 ${b.w}×${b.h}，輸出是 ${W}×${H}，已縮放對應`);
-      renderPlates(); updateSourceUI();
-      if (S.stage !== 'image') setStage('image'); else renderAll();
-    } catch (err) { TC.notify('讀取失敗：' + err.message); }
-  });
 
-  /* ------------------------------------------------------ export (all in 輸出) */
+  /* ------------------------------------------------------ export (in the 下載 popup) */
   function renderOutPlates() {
     const box = $('#outPlates');
     box.innerHTML = '';
@@ -1448,7 +1327,7 @@
       b.innerHTML = '<span class="chip"></span>';
       b.firstChild.style.background = S.inks[i];
       b.append(`${L[i]} 版`);
-      b.disabled = !canExport();
+      b.disabled = !canExport() || exporting;
       b.addEventListener('click', () => exportPlate(i));
       box.appendChild(b);
     }
@@ -1482,7 +1361,7 @@
   const abgr = (q) => (0xff000000 | ((q & 255) << 16) | (q & 0xff00) | ((q >> 16) & 255)) >>> 0;
   function compositePick() {
     let bgU = 0;
-    if (S.outBg !== 'transparent') bgU = abgr(packHex(S.outBg === 'white' ? '#ffffff' : S.previewBg));
+    if (S.outBg === 'white') bgU = abgr(packHex('#ffffff'));
     const T = maskTable(0).map(abgr);
     T[0] = bgU;
     const U = new Uint32Array(T);
@@ -1493,8 +1372,8 @@
   // PSD layers: the ink colour where it prints, transparent elsewhere
   const inkPick = (i) => { const on = abgr(packHex(S.inks[i])); return (m) => (m & (1 << i) ? on : 0); };
 
-  let exporting = false;
   const exportBtns = () => [$('#exportPNG'), $('#exportPsd'), $('#exportPngs')].concat($$('#outPlates button'));
+  function syncExportBtns() { exportBtns().forEach((b) => { b.disabled = !canExport() || exporting; }); }
   async function withProgress(fn) {
     if (exporting) return;
     exporting = true;
@@ -1506,7 +1385,7 @@
     catch (e) { TC.notify('輸出失敗：' + e.message); setP(0, '失敗'); }
     finally {
       exporting = false;
-      exportBtns().forEach((b) => { b.disabled = !canExport(); });
+      syncExportBtns();
       setTimeout(() => { prog.hidden = true; }, 2500);
     }
   }
@@ -1546,10 +1425,10 @@
     if (!sz || !canExport()) return;
     return withProgress(async (setP) => {
       const layers = [];
-      if (S.outBg !== 'transparent') {
+      if (S.outBg === 'white') {
         const c = document.createElement('canvas');
         c.width = sz.W; c.height = sz.H;
-        const ctx = c.getContext('2d'), hex = S.outBg === 'white' ? '#ffffff' : S.previewBg;
+        const ctx = c.getContext('2d'), hex = '#ffffff';
         ctx.fillStyle = hex;
         ctx.fillRect(0, 0, sz.W, sz.H);
         layers.push({ name: '背景', canvas: c, fill: TC.hexToRgb(hex) });
@@ -1560,8 +1439,7 @@
         layers.push({ name: `${L[i]} 版 ${TC.inkName(S.inks[i]) || S.inks[i]}`, canvas: c, fill: TC.hexToRgb(S.inks[i]), blendMode: 'multiply' });
       }
       // flattened image for programs that do not read layers (on white when transparent)
-      const bgHex = S.outBg === 'transparent' || S.outBg === 'white' ? '#ffffff' : S.previewBg;
-      const T = maskTable(packHex(bgHex)).map(abgr), U = new Uint32Array(T);
+      const T = maskTable(packHex('#ffffff')).map(abgr), U = new Uint32Array(T);
       const comp = await renderOut(sz.W, sz.H, (m) => U[m], (f) => setP(((S.k + f) / steps) * 100, `合成 ${Math.round(f * 100)}%`));
       const blob = await TC.writePsd(sz.W, sz.H, layers, S.dpi, comp, async (f) => { setP(((S.k + 1 + f) / steps) * 100, `寫入 PSD ${Math.round(f * 100)}%`); await nextFrame(); });
       await TC.download(blob, `${baseOut()}.psd`);
@@ -1572,39 +1450,15 @@
   /* ------------------------------------------------------ info */
   function updateInfo() {
     if (!pal) return;
-    updateTiles();
-    const s = S.screens[0];
-    const el = $('#dotInfo');
-    const cellPx = S.dpi / s.lpi;
-    if (s.shape === 'noise') {
-      el.textContent = `顆粒約 ${round(Math.max(1, cellPx / 3), 1)} px（${round(25.4 / s.lpi / 3, 3)} mm）`;
-    } else {
-      const levels = Math.floor(cellPx * cellPx) + 1;
-      el.textContent = `網點格 ${round(cellPx, 2)} px（${round(25.4 / s.lpi, 3)} mm）· ${levels} 階`;
-      if (levels < S.N + 1) {
-        const w = document.createElement('span');
-        w.className = 'warn';
-        w.textContent = `\n少於色表 ${S.N + 1} 階：提高輸出解析度或降低線數`;
-        el.appendChild(w);
-      }
-    }
+    // only a warning when the dot cell cannot hold every step of the chart
+    const s = S.screens[0], cellPx = S.dpi / s.lpi, levels = Math.floor(cellPx * cellPx) + 1;
+    const warn = $('#dotWarn');
+    warn.hidden = s.shape === 'noise' || levels >= S.N + 1;
+    if (!warn.hidden) warn.textContent = `網點格只有 ${levels} 階，少於色表 ${S.N + 1} 階：提高解析度或降低線數`;
     const { W, H } = outPx();
     let o = `${W} × ${H} px · ${round(S.outWmm, 1)} × ${round(S.outHmm, 1)} mm · ${S.dpi} dpi`;
     if (W > 32767 || H > 32767 || W * H > 250e6) o += '\n超過瀏覽器可輸出的大小';
-    $('#outInfo').textContent = canExport() ? o : ' ';
-  }
-  const SHAPE_NAME = { dot: '圓點', line: '線網', noise: '雜訊', scratch: '刮網' };
-  function updateTiles() {
-    const t = (v, text) => { const el = $(`#tiles button[data-v="${v}"] span`); if (el) el.textContent = text; };
-    const n = liveLayers().length;
-    t('img', n ? `${n} 圖層 · ${S.convMode === 'smooth' ? '平滑' : '色塊'}` : '未匯入');
-    const sc = activeScreens();
-    const same = sc.every((x) => x.lpi === sc[0].lpi && x.shape === sc[0].shape);
-    const np = plates.slice(0, S.k).filter(Boolean).length;
-    t('screen', (same ? `${round(sc[0].lpi, 1)} lpi · ${SHAPE_NAME[sc[0].shape]}` : '各版不同') + (np ? ` · ${np} 替換` : ''));
-    const pr = PRESETS.find((q) => q.id === S.sizePreset);
-    t('layout', pr && pr.id !== 'src' ? pr.label : `${round(S.outWmm, 0)}×${round(S.outHmm, 0)} mm`);
-    t('out', `${S.dpi} dpi · ${S.outBg === 'transparent' ? '透明' : S.outBg === 'white' ? '白底' : '同預覽'}`);
+    $('#outInfo').textContent = canExport() ? o : '';
   }
 
   /* ------------------------------------------------------ build controls */
@@ -1616,23 +1470,11 @@
   keep(numCtl({ host: $('#ctlN'), label: '每色分格', min: 1, max: 50, step: 1, digits: 0, unit: () => `格 · ${TC.pct(1, S.N)}%`,
     presets: [5, 7, 10, 20].map((v) => ({ label: String(v), v })),
     get: () => S.N, set: (v, fin) => { if (v !== S.N || fin) { S.N = v; selected = -1; paletteChanged(fin); } } }));
-  keep(numCtl({ host: $('#ctlGain'), label: '網點擴大', title: '印刷時網點會變大：色表顏色依此推算', min: 1, max: 4, step: 0.05, digits: 2, unit: 'γ', nudge: 0.05,
-    presets: [{ label: '無', v: 1 }, { label: '平版', v: 1.4 }, { label: '孔版', v: 2.5 }],
-    get: () => S.gain, set: (v, fin) => { S.gain = v; paletteChanged(fin); } }));
-
-  const convSet = (key) => (v, fin) => { S[key] = v; if (tone) convChanged(); else if (fin) save(); };
-  keep(numCtl({ host: $('#ctlBright'), label: '明度', min: -100, max: 100, step: 1, digits: 0, get: () => S.bright, set: convSet('bright') }));
-  keep(numCtl({ host: $('#ctlContrast'), label: '對比', min: -100, max: 100, step: 1, digits: 0, get: () => S.contrast, set: convSet('contrast') }));
-  keep(numCtl({ host: $('#ctlWeight'), label: '色相 ↔ 明度', title: '對色時優先保留色相，或優先保留明暗', min: 0, max: 100, step: 1, digits: 0,
-    presets: [{ label: '色相', v: 0 }, { label: '均衡', v: 50 }, { label: '明度', v: 100 }],
-    get: () => S.lightWeight, set: convSet('lightWeight') }));
-  keep(numCtl({ host: $('#ctlBlur'), label: '模糊', title: '以原圖像素為單位，讓顏色交界的網點漸變過渡', min: 0, max: 40, step: 0.5, digits: 1, unit: 'px', hardMin: 0, hardMax: 300, nudge: 0.5,
+  keep(numCtl({ host: $('#ctlBlur'), label: '模糊', title: '讓顏色交界的網點漸變過渡（以原圖像素為單位）', min: 0, max: 40, step: 0.5, digits: 1, unit: 'px', hardMin: 0, hardMax: 300, nudge: 0.5,
     presets: [0, 2, 5, 10].map((v) => ({ label: String(v), v })),
     get: () => S.blur, set: (v) => { S.blur = v; blurChanged(); } }));
-  keep(numCtl({ host: $('#ctlLineTh'), label: '線稿門檻', min: 1, max: 99, step: 1, digits: 0, unit: '%',
-    get: () => S.lineTh, set: (v, fin) => { S.lineTh = v; if (lineImg) lineChanged(); else if (fin) save(); } }));
 
-  keep(numCtl({ host: $('#ctlLpi'), label: '線數', title: '所有色版一起改', min: 10, max: 200, step: 0.5, log: true, digits: 1, unit: 'lpi',
+  keep(numCtl({ host: $('#ctlLpi'), label: '線數', min: 10, max: 200, step: 0.5, log: true, digits: 1, unit: 'lpi',
     presets: [60, 85, 100, 120].map((v) => ({ label: String(v), v })),
     get: () => S.screens[0].lpi, set: (v, fin) => { setScreen('lpi', v); dotsChanged(fin); updateControls(); } }));
   keep(numCtl({ host: $('#ctlAngle'), label: '角度', title: '所有色版一起轉，保持彼此的間距', min: -90, max: 90, step: 0.5, digits: 1, unit: '°', hardMin: -360, hardMax: 360,
@@ -1665,27 +1507,27 @@
 
   /* ------------------------------------------------------ wiring */
   onSeg('#stageTab', setStage);
-  onSeg('#printMode', (v) => { S.overprint = v === 'ov'; selected = -1; syncScreenUI(); renderPlates(); paletteChanged(true); dotsChanged(true); });
+  onSeg('#printMode', (v) => { S.overprint = v === 'ov'; selected = -1; syncScreenUI(); paletteChanged(true); dotsChanged(true); });
+  onSeg('#gain', (v) => { S.gain = +v; paletteChanged(true); });
   onSeg('#shape', (v) => { setScreen('shape', v); $('#scratchBox').hidden = v !== 'scratch'; dotsChanged(true); });
-  onSeg('#lineInk', (v) => { S.lineInk = +v; save(); renderAll(); });
-  onSeg('#convMode', (v) => { S.convMode = v; updateTiles(); if (tone) convChanged(); else save(); });
   onSeg('#swatchMode', (v) => { S.swatchMode = v; save(); drawChart(); });
-  onSeg('#applyMode', (v) => { S.applyMode = v; dotsChanged(true); });
   onSeg('#unit', (v) => { S.unit = v; save(); updateControls(); });
-  onSeg('#outBg', (v) => { S.outBg = v; save(); updateTiles(); renderOutPlates(); });
+  onSeg('#outBg', (v) => { S.outBg = v; save(); renderOutPlates(); });
 
-  /* ---- right pane: one settings panel at a time, tiles show the current values */
-  onSeg('#tiles', (v) => setPanel(v));
-  function setPanel(v) {
-    S.panel = v;
-    setSeg('#tiles', v);
-    $$('.rscroll .panel').forEach((p) => { p.hidden = p.dataset.p !== v; });
-    $('.rscroll').scrollTop = 0;
-    try { localStorage.setItem(STORE, JSON.stringify(S)); } catch (e) { /* ignore */ }
-    $$('.rscroll .panel:not([hidden]) .seg').forEach(segInd);
-    if (v === 'screen') thumbsSoon();
-    paneTags(); requestRender(panes[1]); drawOverlays(); setStatus();
+  /* ---- 下載: the output settings and files appear only after pressing the button */
+  function openDl() {
+    $('#dlPop').hidden = false;
+    $('#openDl').setAttribute('aria-expanded', 'true');
+    updateInfo(); updateControls(); syncExportBtns();
+    $$('#dlPop .seg').forEach(segInd);
   }
+  function closeDl() { $('#dlPop').hidden = true; $('#openDl').setAttribute('aria-expanded', 'false'); }
+  $('#openDl').addEventListener('click', () => ($('#dlPop').hidden ? openDl() : closeDl()));
+  $('#closeDl').addEventListener('click', closeDl);
+  document.addEventListener('pointerdown', (e) => {
+    if ($('#dlPop').hidden || exporting) return;
+    if (!e.target.closest('#dlPop, #openDl, #toast')) closeDl();
+  });
   $('#resetScreens').addEventListener('click', () => {
     const shape = S.screens[0].shape;
     S.screens = JSON.parse(JSON.stringify(DEF.screens));
@@ -1695,10 +1537,9 @@
   function syncScreenUI() {
     setSeg('#shape', S.screens[0].shape);
     $('#scratchBox').hidden = S.screens[0].shape !== 'scratch';
+    renderPlateAngles();
     updateControls(); updateInfo();
   }
-  $('#previewBg').addEventListener('input', (e) => { S.previewBg = e.target.value; save(); renderSoon(); });
-  $('#bgFromPaper').addEventListener('click', () => { S.previewBg = S.paper; $('#previewBg').value = S.paper; save(); renderAll(); });
   $('#exportPNG').addEventListener('click', exportHalftone);
   $('#exportPsd').addEventListener('click', exportPsd);
   $('#exportPngs').addEventListener('click', exportPngs);
@@ -1706,37 +1547,10 @@
   $('#expGPL').addEventListener('click', () => TC.download(TC.exportGPL(pal), baseName() + '.gpl'));
   $('#expACO').addEventListener('click', () => TC.download(TC.exportACO(pal), baseName() + '.aco'));
   $('#expASE').addEventListener('click', () => TC.download(TC.exportASE(pal), baseName() + '.ase'));
-  const CFG_KEYS = ['k', 'paper', 'N', 'gain', 'overprint', 'dpi', 'applyMode', 'convMode', 'bright', 'contrast', 'lightWeight', 'blur', 'lineInk', 'lineTh'];
-  $('#saveCfg').addEventListener('click', () => {
-    const cfg = { app: 'screentoner', version: 2, inks: S.inks, screens: S.screens };
-    CFG_KEYS.forEach((key) => { cfg[key] = S[key]; });
-    TC.download(new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' }), baseName() + '.json');
-  });
-  $('#loadCfg').addEventListener('click', () => $('#cfgFile').click());
-  $('#cfgFile').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
-    try {
-      const cfg = JSON.parse(await f.text());
-      if (cfg.app !== 'screentoner') throw new Error('不是 Screentoner 設定檔');
-      CFG_KEYS.forEach((key) => { if (cfg[key] !== undefined) S[key] = cfg[key]; });
-      if (Array.isArray(cfg.inks)) cfg.inks.forEach((c, i) => { if (i < 3 && isHex(c)) S.inks[i] = normHex(c); });
-      if (Array.isArray(cfg.screens)) cfg.screens.forEach((s, i) => { if (i < 3 && s) Object.assign(S.screens[i], s); });
-      else if (cfg.lpi) Object.assign(S.screens[0], { lpi: cfg.lpi, angle: cfg.angle || 45 }); // version 1
-      S.k = clamp(S.k | 0, 1, 3); S.N = clamp(S.N | 0, 1, 50); S.overprint = !!S.overprint;
-      selected = -1;
-      syncStatic(); inkCountChanged();
-      TC.notify('已載入設定', 2500, null, $('#loadCfg'));
-    } catch (err) { TC.notify('載入失敗：' + err.message); }
-  });
-
   // files in: click, drop, paste (every file becomes a layer)
   $('#dropzone').addEventListener('click', () => $('#imgFile').click());
   $('#openImg').addEventListener('click', () => $('#imgFile').click());
-  $('#openLine').addEventListener('click', () => $('#lineFile').click());
   $('#imgFile').addEventListener('change', (e) => { const fs = Array.from(e.target.files); e.target.value = ''; importFiles(fs, 'tone'); });
-  $('#lineFile').addEventListener('change', (e) => { const fs = Array.from(e.target.files); e.target.value = ''; importFiles(fs, 'line'); });
   const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
   let dragDepth = 0;
   window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add('dragover'); });
@@ -1748,7 +1562,7 @@
     document.body.classList.remove('dragover');
     const fs = Array.from(e.dataTransfer.files || []);
     if (!fs.length) return;
-    importFiles(fs, e.target.closest && e.target.closest('#lineSec') ? 'line' : 'tone');
+    importFiles(fs, 'tone');
   });
   window.addEventListener('paste', (e) => {
     const it = Array.from(e.clipboardData ? e.clipboardData.items : []).find((i) => i.type.startsWith('image/'));
@@ -1759,14 +1573,13 @@
     Object.assign(S, o);
     S.k = clamp(S.k | 0, 1, 3);
     selected = -1; hovered = -1;
-    if (S.viewPlate >= S.k) S.viewPlate = -1;
     renderInks();
     inkColoursChanged();
     syncStatic();
     syncSizeChips();
     rebuildPalette();
     drawChart(); showDetail(); updateControls(); updateInfo();
-    renderLayers(); updateCard();
+    renderLayers();
     recompose(true);
   }
   $('#undoBtn').addEventListener('click', () => history.go(-1));
@@ -1774,10 +1587,9 @@
 
   function syncStatic() {
     setSeg('#printMode', S.overprint ? 'ov' : 'ex');
-    setSeg('#swatchMode', S.swatchMode); setSeg('#applyMode', S.applyMode); setSeg('#unit', S.unit);
+    setSeg('#swatchMode', S.swatchMode); setSeg('#unit', S.unit);
     setSeg('#outBg', S.outBg);
-    setSeg('#convMode', S.convMode);
-    $('#previewBg').value = S.previewBg;
+    setSeg('#gain', String(S.gain));
     $('#lockRatio').setAttribute('aria-pressed', String(!!S.lockRatio));
     syncScreenUI();
   }
@@ -1789,8 +1601,8 @@
   }).observe(document.body);
 
   window.screentoner = {
-    state: S, plates, imgs, panes, get palette() { return pal; }, get toneSrc() { return toneSrc; }, get toneBase() { return toneBase; }, get lineMask() { return lineMask; }, get doc() { return doc; },
-    get chart() { return chart; }, importFiles, exportHalftone, exportPlate, exportPngs, exportPsd, fitViews, setZoom, rotateTo, makeRenderer, setStage, setPanel, recompose,
+    state: S, imgs, panes, get palette() { return pal; }, get toneSrc() { return toneSrc; }, get toneBase() { return toneBase; }, get lineMask() { return lineMask; }, get doc() { return doc; },
+    get chart() { return chart; }, importFiles, exportHalftone, exportPlate, exportPngs, exportPsd, fitViews, setZoom, rotateTo, makeRenderer, setStage, openDl, closeDl, viewChanged, recompose,
   };
 
   // init
@@ -1804,7 +1616,7 @@
   updateInfo();
   updateControls();
   showDetail();
-  setPanel(S.panel || 'img');
+  paneTags();
   setStage(S.stage === 'image' ? 'image' : 'chart');
   $$('.seg').forEach(segInd);
   history.commit();

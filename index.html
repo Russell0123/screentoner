@@ -29,44 +29,26 @@
     </div>
   </header>
 
-  <!-- ================= LEFT: inks & palette ================= -->
+  <!-- ================= LEFT: canvas ================= -->
   <aside class="pane left">
     <section class="sec">
-      <div class="sec-head"><h2>墨色</h2>
-        <div class="seg sm" id="printMode">
-          <button data-v="ex" title="同一位置只上一種墨，各色共用網點格">不疊印</button>
-          <button data-v="ov" title="各色各自一層網點，可以重疊">疊印</button>
+      <div class="sec-head"><h2>畫布</h2>
+        <div class="seg sm" id="unit"><button data-v="mm">mm</button><button data-v="px">px</button><button data-v="in">in</button></div>
+      </div>
+      <div class="chips" id="sizeChips"></div>
+      <div class="sizebox">
+        <div class="sizes"><div id="ctlW"></div><div id="ctlH"></div></div>
+        <button class="icon lock" id="lockRatio" title="鎖定長寬比例" aria-label="鎖定長寬比例" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10"/><path d="M8 11V7a4 4 0 018 0v4"/></svg></button>
+      </div>
+      <div class="align" id="alignBox" hidden>
+          <button class="icon" data-a="l" title="靠左" aria-label="靠左"><svg viewBox="0 0 24 24"><path d="M4 3v18"/><rect x="7" y="6" width="12" height="4"/><rect x="7" y="14" width="7" height="4"/></svg></button>
+          <button class="icon" data-a="ch" title="水平置中" aria-label="水平置中"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><rect x="5" y="6" width="14" height="4"/><rect x="8" y="14" width="8" height="4"/></svg></button>
+          <button class="icon" data-a="r" title="靠右" aria-label="靠右"><svg viewBox="0 0 24 24"><path d="M20 3v18"/><rect x="5" y="6" width="12" height="4"/><rect x="10" y="14" width="7" height="4"/></svg></button>
+          <button class="icon" data-a="t" title="靠上" aria-label="靠上"><svg viewBox="0 0 24 24"><path d="M3 4h18"/><rect x="6" y="7" width="4" height="12"/><rect x="14" y="7" width="4" height="7"/></svg></button>
+          <button class="icon" data-a="cv" title="垂直置中" aria-label="垂直置中"><svg viewBox="0 0 24 24"><path d="M3 12h18"/><rect x="6" y="5" width="4" height="14"/><rect x="14" y="8" width="4" height="8"/></svg></button>
+          <button class="icon" data-a="b" title="靠下" aria-label="靠下"><svg viewBox="0 0 24 24"><path d="M3 20h18"/><rect x="6" y="5" width="4" height="12"/><rect x="14" y="10" width="4" height="7"/></svg></button>
+          <button class="mini" data-a="fit" title="等比例縮放到剛好放進畫布">符合畫布</button>
         </div>
-      </div>
-      <div id="inkList" class="inklist"></div>
-      <button class="wide" id="recommendInks" type="button" title="依目前的圖片，從常用墨色挑出最能重現它的組合">自動選色</button>
-      <div class="inkpop" id="inkPop" hidden>
-        <input type="search" id="inkSearch" placeholder="搜尋墨色" aria-label="搜尋墨色">
-        <div class="libgrid" id="libGrid"></div>
-      </div>
-      <div id="ctlN"></div>
-      <div id="ctlGain"></div>
-    </section>
-
-    <section class="sec">
-      <div class="sec-head"><h2>色表</h2><span class="count" id="palCount"></span></div>
-      <div class="detail" id="detail">
-        <canvas id="detailCanvas" width="96" height="96"></canvas>
-        <div class="dtxt">
-          <div class="dname" id="dName">—</div>
-          <div class="dinks" id="dInks"></div>
-          <div class="dhex"><span class="chip" id="dChip"></span><code id="dHex">—</code><button class="mini" id="dCopy" disabled>複製</button></div>
-        </div>
-      </div>
-      <div class="btnrow two">
-        <button id="copyGrid" title="每個色表色一格，透明背景，500×500 以內">複製色票</button>
-        <button id="copyChart" title="色表圖，透明背景，500×500 以內">複製色表圖</button>
-      </div>
-      <div class="btnrow three">
-        <button class="mini" id="expGPL" title="GIMP / Krita / Clip Studio">.gpl</button>
-        <button class="mini" id="expACO" title="Photoshop">.aco</button>
-        <button class="mini" id="expASE" title="Adobe Swatch Exchange">.ase</button>
-      </div>
     </section>
   </aside>
 
@@ -80,13 +62,7 @@
     </div>
 
     <div class="split" id="previewWrap" hidden>
-      <div class="pv" id="pvL">
-        <span class="pvtag"></span>
-        <div class="imgcard" id="imgCard" hidden>
-          <canvas id="thumb" width="64" height="64"></canvas>
-          <div class="imeta"><b id="imName"></b><span id="imSize"></span></div>
-        </div>
-      </div>
+      <div class="pv" id="pvL"><span class="pvtag"></span></div>
       <div class="pv" id="pvR"><span class="pvtag"></span></div>
       <button class="dropzone" id="dropzone" type="button">
         <svg viewBox="0 0 64 64" aria-hidden="true"><rect x="8" y="12" width="48" height="40"/><path d="M8 44l14-13 10 9 8-7 16 13"/><rect x="38" y="20" width="8" height="8"/></svg>
@@ -95,109 +71,93 @@
       </button>
       <div class="dropcover" id="dropcover">放開以加入圖層</div>
     </div>
-    <div class="status" id="status">&nbsp;</div>
+    <div class="busy" id="busy" hidden></div>
     <input type="file" id="imgFile" accept="image/*,.psd" multiple hidden>
-    <input type="file" id="lineFile" accept="image/*,.psd" hidden>
-    <input type="file" id="plateFile" accept="image/*" hidden>
   </main>
 
-  <!-- ================= RIGHT ================= -->
+  <!-- ================= RIGHT: layers, inks, palette, dots (one page) ================= -->
   <aside class="pane right">
-    <nav class="tiles" id="tiles" aria-label="設定分類">
-      <button data-v="img"><b>影像調整</b><span></span></button>
-      <button data-v="screen"><b>網點色版</b><span></span></button>
-      <button data-v="layout"><b>畫布調整</b><span></span></button>
-      <button data-v="out"><b>輸出</b><span></span></button>
-    </nav>
     <div class="rscroll">
-      <!-- 影像調整：圖片（圖層＋轉換）、線稿、預覽背景 -->
-      <section class="sec panel" data-p="img">
+      <section class="sec">
         <div class="sec-head"><h2>圖片</h2><button class="mini" id="openImg">匯入</button></div>
         <div class="layers" id="layerList"></div>
-        <div class="align" id="alignBox" hidden>
-          <button class="icon" data-a="l" title="靠左" aria-label="靠左"><svg viewBox="0 0 24 24"><path d="M4 3v18"/><rect x="7" y="6" width="12" height="4"/><rect x="7" y="14" width="7" height="4"/></svg></button>
-          <button class="icon" data-a="ch" title="水平置中" aria-label="水平置中"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><rect x="5" y="6" width="14" height="4"/><rect x="8" y="14" width="8" height="4"/></svg></button>
-          <button class="icon" data-a="r" title="靠右" aria-label="靠右"><svg viewBox="0 0 24 24"><path d="M20 3v18"/><rect x="5" y="6" width="12" height="4"/><rect x="10" y="14" width="7" height="4"/></svg></button>
-          <button class="icon" data-a="t" title="靠上" aria-label="靠上"><svg viewBox="0 0 24 24"><path d="M3 4h18"/><rect x="6" y="7" width="4" height="12"/><rect x="14" y="7" width="4" height="7"/></svg></button>
-          <button class="icon" data-a="cv" title="垂直置中" aria-label="垂直置中"><svg viewBox="0 0 24 24"><path d="M3 12h18"/><rect x="6" y="5" width="4" height="14"/><rect x="14" y="8" width="4" height="8"/></svg></button>
-          <button class="icon" data-a="b" title="靠下" aria-label="靠下"><svg viewBox="0 0 24 24"><path d="M3 20h18"/><rect x="6" y="5" width="4" height="12"/><rect x="14" y="10" width="4" height="7"/></svg></button>
-          <button class="mini" data-a="fit" title="等比例縮放到剛好放進畫布">符合畫布</button>
-        </div>
-        <div class="field-row">
-          <span class="flabel">轉換</span>
-          <div class="seg sm" id="convMode">
-            <button data-v="block" title="只用色表色，中間色用色表色混雜表現">色塊</button>
-            <button data-v="smooth" title="每個顏色算出各自的墨量，漸層平順">平滑</button>
-          </div>
-        </div>
-        <div id="ctlBright"></div>
-        <div id="ctlContrast"></div>
-        <div id="ctlWeight"></div>
-        <div id="ctlBlur"></div>
-
-        <h3 class="sub" id="lineSec">線稿<button class="mini" id="openLine">匯入</button></h3>
-        <div class="field-row"><span class="flabel">線稿顏色</span><div class="seg sm" id="lineInk"></div></div>
-        <div id="ctlLineTh"></div>
-
-        <h3 class="sub">預覽</h3>
-        <div class="field-row"><span class="flabel">背景</span><input type="color" id="previewBg" aria-label="預覽背景"><button class="mini" id="bgFromPaper">同紙色</button></div>
       </section>
 
-      <!-- 網點色版 -->
-      <section class="sec panel" data-p="screen">
-        <div class="sec-head"><h2>網點色版</h2><button class="mini" id="resetScreens" title="各版同線數 100 lpi，角度 45° / 75° / 105°">預設</button></div>
+      <section class="sec">
+        <div class="sec-head"><h2>墨色</h2>
+          <div class="seg sm" id="printMode">
+            <button data-v="ex" title="同一位置只上一種墨，各色共用網點格">不疊印</button>
+            <button data-v="ov" title="各色各自一層網點，可以重疊">疊印</button>
+          </div>
+        </div>
+        <div id="inkList" class="inklist"></div>
+        <button class="wide" id="recommendInks" type="button" title="依目前的圖片，從常用墨色挑出最能重現它的組合">自動選色</button>
+        <div class="inkpop" id="inkPop" hidden>
+          <input type="search" id="inkSearch" placeholder="搜尋墨色" aria-label="搜尋墨色">
+          <div class="libgrid" id="libGrid"></div>
+        </div>
+        <div id="ctlN"></div>
+        <div class="field-row"><span class="flabel" title="印刷時網點會變大，色表與預覽顏色依此推算">網點擴大</span>
+          <div class="seg sm" id="gain"><button data-v="1">無</button><button data-v="1.4">平版</button><button data-v="2.5">孔版</button></div>
+        </div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-head"><h2>色表</h2><span class="count" id="palCount"></span></div>
+        <div class="detail empty" id="detail">
+          <canvas id="detailCanvas" width="96" height="96"></canvas>
+          <div class="dtxt">
+            <div class="dname" id="dName">—</div>
+            <div class="dinks" id="dInks"></div>
+            <div class="dhex"><span class="chip" id="dChip"></span><code id="dHex">—</code><button class="mini" id="dCopy" disabled>複製</button></div>
+          </div>
+        </div>
+        <div class="btnrow two">
+          <button id="copyGrid" title="每個色表色一格，透明背景，500×500 以內">複製色票</button>
+          <button id="copyChart" title="色表圖，透明背景，500×500 以內">複製色表圖</button>
+        </div>
+      </section>
+
+      <section class="sec">
+        <div class="sec-head"><h2>網點</h2><button class="icon" id="resetScreens" title="預設：各版 100 lpi，角度 45° / 75° / 105°" aria-label="恢復預設"><svg viewBox="0 0 24 24"><path d="M4 4v5h5"/><path d="M4.6 9A8 8 0 1 1 4 13"/></svg></button></div>
         <div class="field-row"><span class="flabel">形狀</span>
           <div class="seg sm" id="shape"><button data-v="dot">圓點</button><button data-v="line">線網</button><button data-v="noise">雜訊</button><button data-v="scratch" title="圓點加上隨機刮痕，越亮刮越多">刮網</button></div>
         </div>
         <div id="scratchBox" hidden><div id="ctlScrLen"></div><div id="ctlScrAngle"></div><div id="ctlScrAmt"></div></div>
         <div id="ctlLpi"></div>
         <div id="ctlAngle"></div>
-        <div class="field-row"><span class="flabel">上色方式</span>
-          <div class="seg sm" id="applyMode"><button data-v="cell" title="每個網點格只用一種組合，網點完整">整格</button><button data-v="cut" title="沿色塊邊界切開網點">沿邊裁切</button></div>
-        </div>
-        <p class="note" id="dotInfo"></p>
-        <h3 class="sub">色版</h3>
-        <div class="plates" id="plateList"></div>
-      </section>
-
-      <!-- 畫布調整 -->
-      <section class="sec panel" data-p="layout">
-        <div class="sec-head"><h2>畫布調整</h2>
-          <div class="seg sm" id="unit"><button data-v="mm">mm</button><button data-v="px">px</button><button data-v="in">in</button></div>
-        </div>
-        <div class="chips" id="sizeChips"></div>
-        <div class="sizebox">
-          <div class="sizes"><div id="ctlW"></div><div id="ctlH"></div></div>
-          <button class="icon lock" id="lockRatio" title="鎖定長寬比例" aria-label="鎖定長寬比例" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10"/><path d="M8 11V7a4 4 0 018 0v4"/></svg></button>
-        </div>
-      </section>
-
-      <!-- 輸出 -->
-      <section class="sec panel" data-p="out">
-        <div class="sec-head"><h2>輸出</h2></div>
-        <div id="ctlDpi"></div>
-        <div class="field-row"><span class="flabel">背景</span>
-          <div class="seg sm" id="outBg"><button data-v="transparent">透明</button><button data-v="white">白色</button><button data-v="preview">同預覽</button></div>
-        </div>
-        <h3 class="sub">各色版 PNG</h3>
-        <div class="outplates" id="outPlates"></div>
-        <h3 class="sub">全部色版</h3>
-        <div class="btnrow two">
-          <button id="exportPsd" title="每色一個圖層，以墨色上色、色彩增值混合">PSD</button>
-          <button id="exportPngs" title="每色一張黑色色版 PNG">多張 PNG</button>
-        </div>
-        <h3 class="sub">設定檔</h3>
-        <div class="btnrow two">
-          <button id="saveCfg">儲存設定</button>
-          <button id="loadCfg">載入設定</button>
-          <input type="file" id="cfgFile" accept=".json,application/json" hidden>
-        </div>
+        <div class="pangles" id="plateAngles"></div>
+        <p class="note warn" id="dotWarn" hidden></p>
       </section>
     </div>
 
     <div class="exportbar">
+      <button class="primary" id="openDl" aria-expanded="false" aria-controls="dlPop">下載</button>
+    </div>
+
+    <!-- 下載：按下才出現 -->
+    <div class="dlpop" id="dlPop" role="dialog" aria-label="下載" hidden>
+      <div class="sec-head"><h2>下載</h2><button class="icon" id="closeDl" aria-label="關閉">×</button></div>
+      <div id="ctlDpi"></div>
+      <div id="ctlBlur"></div>
+      <div class="field-row"><span class="flabel">背景</span>
+        <div class="seg sm" id="outBg"><button data-v="transparent">透明</button><button data-v="white">白色</button></div>
+      </div>
+      <h3 class="sub">合成圖</h3>
+      <button class="dlbtn" id="exportPNG">PNG</button>
+      <h3 class="sub">色版</h3>
+      <div class="outplates" id="outPlates"></div>
+      <div class="btnrow two">
+        <button id="exportPsd" title="每色一個圖層，以墨色上色、色彩增值混合">PSD</button>
+        <button id="exportPngs" title="每色一張黑色色版 PNG">全部 PNG</button>
+      </div>
+      <h3 class="sub">色票</h3>
+      <div class="btnrow three">
+        <button class="mini" id="expGPL" title="GIMP / Krita / Clip Studio">.gpl</button>
+        <button class="mini" id="expACO" title="Photoshop">.aco</button>
+        <button class="mini" id="expASE" title="Adobe Swatch Exchange">.ase</button>
+      </div>
       <div class="outinfo" id="outInfo"></div>
-      <button class="primary" id="exportPNG">輸出 PNG</button>
       <div class="progress" id="progress" hidden><div class="bar"></div><span></span></div>
     </div>
   </aside>

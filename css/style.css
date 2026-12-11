@@ -1,10 +1,11 @@
 /* VOICE   work tool, quiet and exact, like a print-shop instrument panel
-   IDEA    a plate-making bench: palette tray on the left, the plate (page) on the light table, settings rack on the right
+   IDEA    a plate-making bench: the sheet (canvas) on the left, the plate (page) on the light table, inks and dots in one rack on the right
    PICTURE the halftone page itself, large and centred, shown twice: the whole result and whatever is being edited
    COLOUR  near-white ground (neutral, no warm tint), graphite text, fluorescent magenta for selection and the main action, light teal for sliders and timers
    TYPE    Inter Tight for headings and numbers, Inter + system CJK for text
    SHAPE   square corners everywhere; controls are flat fills with no outlines, hover only shifts the fill
-   LAYOUT  3 columns on desktop (palette | page | settings); below 980px the page goes on top and panels stack */
+   LAYOUT  3 columns on desktop (canvas | page | layers, inks, chart, dots); output settings only in the 下載 popup;
+           below 980px the page goes on top and the columns stack */
 
 :root {
   color-scheme: light;
@@ -25,8 +26,8 @@
   --accent-soft: rgba(255, 31, 143, .12);
   --accent2: #3fcfc6;
   --warn: #b86e00;
-  --left: 344px;
-  --right: 320px;
+  --left: 232px;
+  --right: 344px;
   --num: "Inter Tight", "Inter", system-ui, sans-serif;
   --txt: "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
   --ease: cubic-bezier(.2, .8, .2, 1);
@@ -57,14 +58,12 @@ button { cursor: pointer; }
 /* ---------- panes ---------- */
 .pane { background: var(--pane); overflow-y: auto; overflow-x: hidden; }
 .left { grid-area: left; border-right: 1px solid var(--line); position: relative; }
-.right { grid-area: right; border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; }
-.rscroll { flex: 1; overflow-y: auto; }
+.right { grid-area: right; border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.rscroll { flex: 1; overflow-y: auto; position: relative; }
 .sec { padding: 14px 16px 16px; border-bottom: 1px solid var(--line); }
 .sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; min-height: 26px; }
 .sec-head h2 { margin: 0; font: 600 13px var(--num); letter-spacing: .01em; }
 .sec-head .seg, .sec-head > button:first-of-type { margin-left: auto; }
-.panel { border-bottom: 0; }
-.panel .sec-head h2 { font-size: 15px; }
 h3.sub { display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; font: 600 12px var(--num); color: var(--sub); letter-spacing: .02em; }
 h3.sub button { margin-left: auto; }
 .count { color: var(--dim); font: 500 12px var(--num); }
@@ -143,9 +142,20 @@ input[type=color]::-webkit-color-swatch { border: 0; }
 input[type=color]::-moz-color-swatch { border: 0; }
 input[type=color]:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 
-/* ---------- ink list ---------- */
+/* ---------- ink list: each ink is one output layer ---------- */
 .inklist { display: grid; gap: 6px; margin-bottom: 8px; }
-.ink { display: grid; grid-template-columns: 22px 32px minmax(0, 1fr) 28px 24px; align-items: center; gap: 8px; }
+.ink { display: grid; grid-template-columns: 20px 14px 32px minmax(0, 1fr) 28px 24px; align-items: center; gap: 6px; }
+.inklist.lines .ink { grid-template-columns: 20px 14px 32px minmax(0, 1fr) 26px 28px 24px; }
+.inklist:not(.lines) .lineink, .inklist:not(.lines) .lslot { display: none; }
+.ink .vis { width: 20px; min-height: 20px; height: 20px; padding: 0; display: grid; place-items: center; background: var(--field); }
+.ink span.vis { background: none; }
+.ink .vis svg { width: 12px; height: 12px; fill: none; stroke: transparent; stroke-width: 2; stroke-linecap: square; }
+.ink .vis:hover { background: var(--hover); }
+.ink .vis[aria-pressed="true"] { background: var(--accent); }
+.ink .vis[aria-pressed="true"] svg { stroke: var(--accent-ink); }
+.ink .lineink { min-height: 24px; padding: 0; font-size: 11px; background: var(--field); color: var(--dim); }
+.ink .lineink:hover { background: var(--hover); color: var(--ink); }
+.ink .lineink[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 .ink .tag { font: 700 13px var(--num); color: var(--sub); text-align: center; }
 .ink.paper .tag { font-size: 12px; font-weight: 500; }
 .ink .hexbox { position: relative; display: block; }
@@ -174,6 +184,7 @@ input[type=color]:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 
 /* ---------- palette detail ---------- */
 .detail { display: flex; gap: 12px; padding: 10px; background: var(--pane2); align-items: center; min-height: 116px; }
+.detail.empty { display: none; }
 #detailCanvas { width: 96px; height: 96px; image-rendering: pixelated; flex: none; background: var(--field); }
 .dtxt { flex: 1; display: grid; gap: 4px; font-size: 12px; }
 .dname { font: 600 14px var(--num); }
@@ -189,7 +200,7 @@ input[type=color]:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 .chip { display: inline-block; width: 11px; height: 11px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); vertical-align: -1px; flex: none; }
 
 /* ---------- stage ---------- */
-.stage { grid-area: stage; display: flex; flex-direction: column; min-height: 0; }
+.stage { grid-area: stage; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .canvaswrap { flex: 1; position: relative; overflow: hidden; background: var(--bg); }
 #chartCanvas, #chartOverlay { position: absolute; inset: 0; width: 100%; height: 100%; }
 #chartOverlay { cursor: crosshair; }
@@ -202,8 +213,8 @@ input[type=color]:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 .pv > canvas.ov.sizing { cursor: nwse-resize; }
 .pvtag { position: absolute; top: 12px; right: 12px; z-index: 2; padding: 3px 8px; font: 600 12px var(--num); background: rgba(253, 253, 252, .92); color: var(--sub); pointer-events: none; }
 .pvtag.hot { background: var(--accent); color: var(--accent-ink); }
-.status { height: 28px; flex: none; padding: 6px 14px; font: 12px var(--num); color: var(--sub); background: var(--pane); border-top: 1px solid var(--line);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.busy { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 4px 10px; background: var(--ink); color: #fff;
+  font: 12px var(--num); pointer-events: none; white-space: nowrap; }
 
 .dropzone { position: absolute; inset: 20px; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   background: rgba(253, 253, 252, .75); box-shadow: inset 0 0 0 2px var(--hover); color: var(--sub); text-align: center; padding: 24px; }
@@ -213,12 +224,6 @@ input[type=color]:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
 .dropcover { position: absolute; inset: 12px; z-index: 4; display: none; align-items: center; justify-content: center; box-shadow: inset 0 0 0 2px var(--accent);
   background: rgba(253, 253, 252, .82); font: 600 18px var(--num); pointer-events: none; }
 body.dragover.hasimg .dropcover { display: flex; }
-
-.imgcard { position: absolute; top: 12px; left: 12px; z-index: 2; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 120px);
-  padding: 6px 10px 6px 6px; background: rgba(253, 253, 252, .94); box-shadow: 0 2px 10px rgba(0, 0, 0, .08); pointer-events: none; }
-#thumb { width: 40px; height: 40px; background: var(--field); flex: none; image-rendering: pixelated; }
-.imeta { display: grid; gap: 1px; font-size: 12px; color: var(--sub); }
-.imeta b { color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .viewbar { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: flex; align-items: center; gap: 4px;
   padding: 4px; background: rgba(253, 253, 252, .96); box-shadow: 0 4px 16px rgba(0, 0, 0, .12); white-space: nowrap; max-width: calc(100% - 16px); overflow-x: auto; }
@@ -258,42 +263,26 @@ body.dragover.hasimg .dropcover { display: flex; }
 .lock { background: transparent; color: var(--dim); }
 .lock[aria-pressed="true"] { color: var(--accent); }
 
-/* ---------- plates (網點色版) ---------- */
-.plates { display: grid; gap: 6px; }
-.plate { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 10px; padding: 8px; background: var(--pane2); align-items: start; cursor: pointer; transition: background-color .12s; }
-.plate:hover { background: var(--hover); }
-.plate.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.pthumb { width: 84px; height: 63px; background: conic-gradient(#dededb 25%, #f1f1ef 0 50%, #dededb 0 75%, #f1f1ef 0) 0 0 / 12px 12px; }
-.pbody { display: grid; gap: 4px; }
-.plate .ptxt { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 22px; }
-.plate .ptxt b { font: 600 13px var(--num); }
-.plate .ptxt .pcov { font-size: 11px; color: var(--sub); }
-.plate .ptxt .on { font-size: 11px; color: var(--accent); }
-.plate .pfields { display: grid; gap: 2px; }
-.plate .ctl { margin: 0; }
-.plate .ctl-top { min-height: 26px; }
-.plate .numbox { background: var(--pane); }
-.plate .numbox:focus-within { background: #fff; }
-.pacts { display: flex; gap: 4px; flex-wrap: wrap; }
-.pacts button { background: var(--pane); }
-.pacts button:hover { background: var(--field-hi); }
+/* ---------- per-plate angles (overprint) ---------- */
+.pangles:empty { display: none; }
+.pangles { padding-top: 2px; }
+.pangles .ctl { margin-bottom: 4px; }
+.pangles label .chip { margin-right: 6px; }
 
-/* ---------- output ---------- */
+/* ---------- 下載: a button, and the output settings in a popup above it ---------- */
+.exportbar { flex: none; padding: 12px 16px 14px; border-top: 1px solid var(--line); background: var(--pane); }
+.dlpop { position: absolute; left: 8px; right: 8px; bottom: 72px; z-index: 25; max-height: calc(100% - 88px); overflow-y: auto;
+  padding: 14px 16px 16px; background: var(--pane); box-shadow: 0 12px 40px rgba(0, 0, 0, .22); }
+.dlpop .sec-head h2 { font-size: 15px; }
+.dlpop h3.sub:first-of-type { margin-top: 10px; }
+.dlbtn { width: 100%; }
 .outplates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .outplates button { display: flex; align-items: center; justify-content: center; gap: 6px; }
-.exportbar { flex: none; padding: 12px 16px 14px; border-top: 1px solid var(--line); background: var(--pane); display: grid; gap: 8px; }
-.outinfo { font: 12px var(--num); color: var(--sub); white-space: pre-line; font-variant-numeric: tabular-nums; }
-.progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--sub); }
+.outinfo { margin-top: 12px; font: 12px var(--num); color: var(--sub); white-space: pre-line; font-variant-numeric: tabular-nums; }
+.outinfo:empty { display: none; }
+.progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; color: var(--sub); }
 .progress .bar { flex: 1; height: 4px; background: var(--hover); overflow: hidden; position: relative; }
 .progress .bar::after { content: ""; position: absolute; inset: 0; width: var(--p, 0%); background: var(--accent2); transition: width .15s; }
-
-/* ---------- tiles ---------- */
-.tiles { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 12px; border-bottom: 1px solid var(--line); background: var(--pane); }
-.tiles button { height: 52px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; padding: 0 8px; text-align: left; }
-.tiles button b { font: 600 13px var(--num); white-space: nowrap; }
-.tiles button span { font-size: 11px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.tiles button.on { background: var(--accent); color: var(--accent-ink); }
-.tiles button.on span { color: rgba(255, 255, 255, .85); }
 
 /* ---------- toast (next to the button that triggered it, with a countdown when timed) ---------- */
 #toast { position: fixed; left: 50%; bottom: 80px; transform: translate(-50%, 8px); background: var(--ink); color: #fff;
@@ -311,7 +300,7 @@ body.dragover.hasimg .dropcover { display: flex; }
 
 /* ---------- narrower screens ---------- */
 @media (max-width: 1180px) {
-  :root { --left: 300px; --right: 304px; }
+  :root { --left: 216px; --right: 320px; }
 }
 @media (max-width: 980px) {
   body { overflow: auto; }
@@ -325,7 +314,6 @@ body.dragover.hasimg .dropcover { display: flex; }
   .left { border-right: 0; }
   .right { border-left: 0; }
   .dropzone b { font-size: 17px; }
-  .imgcard .imeta span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, .seg .seg-ind.ready { transition: none !important; animation: none !important; }

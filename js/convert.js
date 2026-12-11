@@ -1,19 +1,10 @@
 /* Screentoner: turn an image into per-ink coverage planes.
- *  block  - only palette swatches; colours in between are made of a mix of nearby swatches (error diffusion),
- *           while pixels already in the palette stay exact (drawn-with-palette art is reproduced as drawn)
- *  smooth - every colour gets its own ink amounts, solved against the mixing model (photos, painted art)
- * Matching is done in Lab with adjustable lightness vs. hue/chroma weight. */
+ * One mode: a colour that is on the chart keeps exactly that chart entry (art drawn with the chart prints as drawn);
+ * any other colour gets its own ink amounts, solved against the mixing model, so it prints with in-between dot sizes.
+ * Matching is done in Lab, lightness and hue/chroma weighted evenly. */
 (function () {
   'use strict';
   const TC = (window.TC = window.TC || {});
-
-  function adjuster(bright, contrast) {
-    if (!bright && !contrast) return null;
-    const c = contrast >= 0 ? 1 + contrast / 50 : 1 + contrast / 100; // -100..100 -> 0..3
-    const lut = new Uint8Array(256);
-    for (let v = 0; v < 256; v++) lut[v] = Math.max(0, Math.min(255, Math.round((v - 128) * c + 128 + bright * 1.28)));
-    return lut;
-  }
 
   /** weight t: 0 = hue first, 1 = lightness first */
   function weights(t) { return { wL: 0.25 + 1.75 * t, wC: 1.75 - 1.5 * t }; }
@@ -22,26 +13,17 @@
     opt = opt || {};
     const { width: w, height: h, data } = imageData;
     const k = pal.k, N = pal.N;
-    const lut = adjuster(opt.bright || 0, opt.contrast || 0);
     const { wL, wC } = weights(opt.lightWeight === undefined ? 0.5 : opt.lightWeight);
-    const smooth = opt.mode === 'smooth';
-    const m = smooth ? Math.max(1, Math.ceil(64 / N)) : 1;
+    const m = Math.max(1, Math.ceil(64 / N));
     const Q = N * m;
     const planes = [];
     for (let i = 0; i < k; i++) planes.push(new Uint8Array(w * h));
     const lab = [0, 0, 0], lin = [0, 0, 0];
     const dist = (L1, L2) => wL * (L1[0] - L2[0]) ** 2 + wC * ((L1[1] - L2[1]) ** 2 + (L1[2] - L2[2]) ** 2);
 
-    // ---- nearest swatch
     const es = pal.entries;
-    function nearest(r, g, b) {
-      const t = TC.rgbToLab(r, g, b);
-      let best = 0, bd = Infinity;
-      for (let i = 0; i < es.length; i++) { const d = dist(es[i].lab, t); if (d < bd) { bd = d; best = i; } }
-      return best;
-    }
 
-    // ---- smooth solver: minimise Lab error of the mixing model over ink fractions
+    // ---- solver: minimise Lab error of the mixing model over ink fractions
     const over = pal.overprint;
     const feasible = (f) => { let s = 0; for (let i = 0; i < k; i++) { if (f[i] < 0 || f[i] > 1) return false; s += f[i]; } return over || s <= 1 + 1e-9; };
     function err(f, target) { pal.mixer.mixLin(f, lin); TC.labFromLin(lin[0], lin[1], lin[2], lab); return dist(lab, target); }
@@ -81,7 +63,7 @@
     }
     // lazily solved 33^3 lattice over RGB, trilinear interpolation between nodes
     const G = 33, STEP = 255 / (G - 1);
-    const nodes = smooth ? new Map() : null;
+    const nodes = new Map();
     function node(ri, gi, bi) {
       const key = (ri * G + gi) * G + bi;
       let f = nodes.get(key);
@@ -109,52 +91,13 @@
     }
 
     let inexact = 0, opaque = 0;
-    if (!smooth) {
-      // ---- block: Floyd-Steinberg in linear light, serpentine. Exact palette pixels keep their swatch and take no error.
-      const LIN = TC.LIN;
-      const elin = es.map((e) => [LIN[e.rgb[0]], LIN[e.rgb[1]], LIN[e.rgb[2]]]);
-      const near = new Int32Array(1 << 18).fill(-1); // nearest swatch per 6-bit RGB
-      let cur = new Float32Array((w + 2) * 3), nxt = new Float32Array((w + 2) * 3);
-      for (let y = 0; y < h; y++) {
-        nxt.fill(0);
-        const rev = y & 1, dir = rev ? -1 : 1;
-        for (let n = 0; n < w; n++) {
-          const x = rev ? w - 1 - n : n, p = y * w + x, o = p * 4;
-          if (data[o + 3] < 128) continue;
-          opaque++;
-          let r = data[o], g = data[o + 1], b = data[o + 2];
-          if (lut) { r = lut[r]; g = lut[g]; b = lut[b]; }
-          const ex = pal.exact.get((r << 16) | (g << 8) | b);
-          if (ex !== undefined) { const st = es[ex].steps; for (let i = 0; i < k; i++) planes[i][p] = st[i]; continue; }
-          inexact++;
-          const e0 = (x + 1) * 3;
-          const lr = Math.min(1, Math.max(0, LIN[r] + cur[e0])), lg = Math.min(1, Math.max(0, LIN[g] + cur[e0 + 1])), lb = Math.min(1, Math.max(0, LIN[b] + cur[e0 + 2]));
-          const r8 = TC.lin2s(lr), g8 = TC.lin2s(lg), b8 = TC.lin2s(lb);
-          const qk = ((r8 >> 2) << 12) | ((g8 >> 2) << 6) | (b8 >> 2);
-          let e = near[qk];
-          if (e < 0) e = near[qk] = nearest(((r8 >> 2) << 2) + 2, ((g8 >> 2) << 2) + 2, ((b8 >> 2) << 2) + 2);
-          const st = es[e].steps;
-          for (let i = 0; i < k; i++) planes[i][p] = st[i];
-          const c = elin[e], dr = lr - c[0], dg = lg - c[1], db = lb - c[2];
-          const a = e0 + dir * 3, bl = e0 - dir * 3;
-          cur[a] += dr * 0.4375; cur[a + 1] += dg * 0.4375; cur[a + 2] += db * 0.4375;
-          nxt[bl] += dr * 0.1875; nxt[bl + 1] += dg * 0.1875; nxt[bl + 2] += db * 0.1875;
-          nxt[e0] += dr * 0.3125; nxt[e0 + 1] += dg * 0.3125; nxt[e0 + 2] += db * 0.3125;
-          nxt[a] += dr * 0.0625; nxt[a + 1] += dg * 0.0625; nxt[a + 2] += db * 0.0625;
-        }
-        const t = cur; cur = nxt; nxt = t;
-      }
-      return { w, h, Q, planes, inexact, opaque };
-    }
-
-    // ---- smooth: per colour
+    // ---- per colour (cached)
     const cache = new Map();
     for (let p = 0, n = w * h; p < n; p++) {
       const o = p * 4;
       if (data[o + 3] < 128) continue;
       opaque++;
-      let r = data[o], g = data[o + 1], b = data[o + 2];
-      if (lut) { r = lut[r]; g = lut[g]; b = lut[b]; }
+      const r = data[o], g = data[o + 1], b = data[o + 2];
       const key = (r << 16) | (g << 8) | b;
       let res = cache.get(key);
       if (res === undefined) {
@@ -289,17 +232,5 @@
       if (v >= t) { bits[p] = 1; count++; }
     }
     return { w, h, bits, count };
-  };
-
-  /** A plate image (dark = ink) to bits. */
-  TC.plateBits = function (imageData) {
-    const { width: w, height: h, data } = imageData;
-    const bits = new Uint8Array(w * h);
-    for (let p = 0, n = w * h; p < n; p++) {
-      const o = p * 4, a = data[o + 3] / 255;
-      const lum = (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) * a + 255 * (1 - a);
-      bits[p] = lum < 128 ? 1 : 0;
-    }
-    return { w, h, bits };
   };
 })();
